@@ -10,7 +10,10 @@
 // or submit itself to any jurisdiction.
 
 #include <TRKBase/GeometryTGeo.h>
+#include <TGeoBoolNode.h>
+#include <TGeoCompositeShape.h>
 #include <TGeoManager.h>
+#include <TGeoTube.h>
 #include "TRKBase/SegmentationChip.h"
 #include "TRKBase/Specs.h"
 #include <TMath.h>
@@ -23,6 +26,60 @@ namespace o2
 {
 namespace trk
 {
+namespace
+{
+TGeoNode* getCADVacuumNode()
+{
+  auto* trk = gGeoManager->GetVolume(GeometryTGeo::getTRKVolPattern());
+  return trk ? trk->GetNode(GeometryTGeo::CADVacuumNode) : nullptr;
+}
+
+TGeoVolume* getPetalParent()
+{
+  if (auto* vacuum = getCADVacuumNode()) {
+    return vacuum->GetVolume();
+  }
+  return gGeoManager->GetVolume(GeometryTGeo::getTRKVolPattern());
+}
+
+struct CADReadoutDimensions {
+  double radius, thickness, halfAngle, length, leftWing, rightWing;
+};
+
+CADReadoutDimensions getCADReadoutDimensions(const TGeoShape* shape, const TString& path)
+{
+  auto* arc = dynamic_cast<const TGeoTubeSeg*>(shape);
+  double leftWing = 0., rightWing = 0.;
+  if (auto* folded = dynamic_cast<const TGeoCompositeShape*>(shape)) {
+    // Folded layout: union(union(arc, left tangent box), right tangent box).
+    const auto* outer = dynamic_cast<const TGeoUnion*>(folded->GetBoolNode());
+    const auto* first = outer ? dynamic_cast<const TGeoCompositeShape*>(outer->GetLeftShape()) : nullptr;
+    const auto* inner = first ? dynamic_cast<const TGeoUnion*>(first->GetBoolNode()) : nullptr;
+    if (!inner) {
+      LOGP(fatal, "Invalid folded IRIS CAD sensor shape at {}", path.Data());
+    }
+    arc = dynamic_cast<const TGeoTubeSeg*>(inner->GetLeftShape());
+    const auto wingLength = [&](const TGeoBoolNode& node) {
+      const auto* box = dynamic_cast<const TGeoBBox*>(node.GetRightShape());
+      const auto* matrix = node.GetRightMatrix();
+      if (!box || !matrix) {
+        LOGP(fatal, "Missing IRIS CAD tangent box at {}", path.Data());
+      }
+      double centre[3];
+      matrix->MasterToLocalVect(matrix->GetTranslation(), centre);
+      return std::abs(centre[1]) + box->GetDY();
+    };
+    leftWing = wingLength(*inner);
+    rightWing = wingLength(*outer);
+  }
+  if (!arc || std::abs(std::remainder((arc->GetPhi1() + arc->GetPhi2()) / 2., 360.)) > 1.e-6) {
+    LOGP(fatal, "Missing centred cylindrical IRIS CAD sensor surface at {}", path.Data());
+  }
+  return {arc->GetRmin(), arc->GetRmax() - arc->GetRmin(),
+          (arc->GetPhi2() - arc->GetPhi1()) / 2. * TMath::DegToRad(), 2. * arc->GetDz(), leftWing, rightWing};
+}
+} // namespace
+
 std::unique_ptr<o2::trk::GeometryTGeo> GeometryTGeo::sInstance;
 
 // Names
@@ -96,7 +153,7 @@ void GeometryTGeo::Build(int loadTrans)
   mNumberOfModules.resize(mNumberOfLayersMLOT);
   mNumberOfChips.resize(mNumberOfLayersMLOT);
 
-  mNumberOfChipsPerLayerVD.resize(mNumberOfLayersVD);
+  mNumberOfChipsPerLayerVD.assign(mNumberOfLayersVD, mNumberOfPetalsVD);
   mNumberOfChipsPerLayerMLOT.resize(mNumberOfLayersMLOT);
   mNumbersOfChipPerDiskVD.resize(mNumberOfDisksVD);
   mNumberOfChipsPerPetalVD.resize(mNumberOfPetalsVD);
@@ -122,8 +179,9 @@ void GeometryTGeo::Build(int loadTrans)
   int numberOfChipsTotal = 0;
 
   /// filling the information for the VD
+  const int chipsPerPetal = extractNumberOfChipsPerPetalVD();
   for (int i = 0; i < mNumberOfPetalsVD; i++) {
-    mNumberOfChipsPerPetalVD[i] = extractNumberOfChipsPerPetalVD();
+    mNumberOfChipsPerPetalVD[i] = chipsPerPetal;
     numberOfChipsTotal += mNumberOfChipsPerPetalVD[i];
     mLastChipIndex[i] = numberOfChipsTotal - 1;
     mLastChipIndexVD[i] = numberOfChipsTotal - 1;
@@ -138,6 +196,39 @@ void GeometryTGeo::Build(int loadTrans)
   }
 
   setSize(numberOfChipsTotal);
+  if (getCADVacuumNode()) {
+    if (mNumberOfPetalsVD != 3 || mNumberOfLayersVD != constants::VD::petal::nLayers || mNumberOfDisksVD != 0) {
+      LOGP(fatal, "IRIS CAD geometry requires three petals with three barrel layers each");
+    }
+    if (chipsPerPetal != mNumberOfLayersVD && chipsPerPetal != 2 * mNumberOfLayersVD) {
+      LOGP(fatal, "IRIS CAD geometry requires one or two sensors per layer on each petal");
+    }
+    const int halves = chipsPerPetal / mNumberOfLayersVD;
+    mNumberOfChipsPerLayerVD.assign(mNumberOfLayersVD, mNumberOfPetalsVD * halves);
+    gGeoManager->PushPath();
+    for (int layer = 0; layer < mNumberOfLayersVD; ++layer) {
+      CADReadoutDimensions first{};
+      for (int petal = 0; petal < mNumberOfPetalsVD; ++petal) {
+        for (int half = 0; half < halves; ++half) {
+          const auto path = getMatrixPath(getChipIndex(0, petal, -1, layer, 0, 0, 0, half));
+          const auto* shape = gGeoManager->cd(path) ? gGeoManager->GetCurrentVolume()->GetShape() : nullptr;
+          const auto dims = getCADReadoutDimensions(shape, path);
+          if (!petal && !half) {
+            first = dims;
+            Segmentation::setCADDimensions(layer, dims.radius, dims.halfAngle, dims.length, dims.leftWing, dims.rightWing);
+          } else if (std::abs(dims.radius - first.radius) > 1.e-6 ||
+                     std::abs(dims.thickness - first.thickness) > 1.e-6 ||
+                     std::abs(dims.length - first.length) > 1.e-6 ||
+                     std::abs(dims.halfAngle - first.halfAngle) > 1.e-6 ||
+                     std::abs(dims.leftWing - first.leftWing) > 1.e-6 ||
+                     std::abs(dims.rightWing - first.rightWing) > 1.e-6) {
+            LOGP(fatal, "IRIS CAD sensor dimensions differ within layer {}", layer);
+          }
+        }
+      }
+    }
+    gGeoManager->PopPath();
+  }
   defineMLOTSensors();
   fillTrackingFramesCacheMLOT();
   fillMatrixCache(loadTrans);
@@ -177,10 +268,12 @@ int GeometryTGeo::getDisk(int index) const
   int petalcase = getPetalCase(index);
 
   if (subDetID == 0) { /// VD
-    if (index % mNumberOfChipsPerPetalVD[petalcase] < mNumberOfLayersVD) {
+    const int component = index - getFirstChipIndex(0, petalcase, subDetID);
+    const int barrelChips = mNumberOfLayersVD * getNumberOfChipsPerVDLayerAndPetal();
+    if (component < barrelChips) {
       return -1; /// layers
     }
-    return (index % mNumberOfChipsPerPetalVD[petalcase]) - mNumberOfLayersVD;
+    return component - barrelChips;
   }
 
   return -1; /// not found or ML/OT
@@ -194,10 +287,12 @@ int GeometryTGeo::getLayer(int index) const
   int lay = 0;
 
   if (subDetID == 0) { /// VD
-    if (index % mNumberOfChipsPerPetalVD[petalcase] >= mNumberOfLayersVD) {
+    const int component = index - getFirstChipIndex(0, petalcase, subDetID);
+    const int layer = component / getNumberOfChipsPerVDLayerAndPetal();
+    if (layer >= mNumberOfLayersVD) {
       return -1; /// disks
     }
-    return index % mNumberOfChipsPerPetalVD[petalcase];
+    return layer;
   } else if (subDetID == 1) { /// MLOT
     while (index > mLastChipIndex[lay]) {
       lay++;
@@ -313,6 +408,9 @@ int GeometryTGeo::getChip(int index) const
   int petalcase = getPetalCase(index);
 
   if (subDetID == 0) { /// VD
+    if (getNumberOfChipsPerVDLayerAndPetal() == 2) {
+      return (index - getFirstChipIndex(0, petalcase, subDetID)) % 2;
+    }
     return -1;
   } else if (subDetID == 1) { /// MLOT
     int lay = getLayer(index);
@@ -337,10 +435,12 @@ int GeometryTGeo::getChip(int index) const
 unsigned short GeometryTGeo::getChipIndex(int subDetID, int petalcase, int disk, int lay, int stave, int halfstave, int mod, int chip) const
 {
   if (subDetID == 0) { // VD
-    if (lay == -1) {   // disk
-      return getFirstChipIndex(lay, petalcase, subDetID) + mNumberOfLayersVD + disk;
+    const int first = getFirstChipIndex(lay, petalcase, subDetID);
+    const int chips = getNumberOfChipsPerVDLayerAndPetal();
+    if (lay == -1) { // disk
+      return first + mNumberOfLayersVD * chips + disk;
     } else { // layer
-      return getFirstChipIndex(lay, petalcase, subDetID) + lay;
+      return first + lay * chips + (chips == 1 ? 0 : chip);
     }
   } else if (subDetID == 1) {                 // MLOT
     const int Nhs = mNumberOfHalfStaves[lay]; // 1 or 2
@@ -398,11 +498,6 @@ bool GeometryTGeo::getChipID(int index, int& subDetID, int& petalcase, int& disk
   disk = getDisk(index);
   lay = getLayer(index);
   stave = getStave(index);
-  if (mNumberOfHalfStaves[lay] == 2) {
-    halfstave = getHalfStave(index);
-  } else {
-    halfstave = 0; // if not staggered geometry, return 0
-  }
   halfstave = getHalfStave(index);
   mod = getModule(index);
   chip = getChip(index);
@@ -423,6 +518,9 @@ TString GeometryTGeo::getMatrixPath(int index) const
 
   // build the path
   if (subDetID == 0) { // VD
+    if (auto* vacuum = getCADVacuumNode()) {
+      path += Form("%s/", vacuum->GetName());
+    }
     if (disk >= 0) {
       path += Form("%s_%d_%d/", getTRKPetalAssemblyPattern(), petalcase, petalcase + 1);                                               // PETAL_n
       path += Form("%s%d_%s%d_1/", getTRKPetalPattern(), petalcase, getTRKPetalDiskPattern(), disk);                                   // PETALCASEx_DISKy_1
@@ -431,9 +529,11 @@ TString GeometryTGeo::getMatrixPath(int index) const
     } else if (layer >= 0) {
       path += Form("%s_%d_%d/", getTRKPetalAssemblyPattern(), petalcase, petalcase + 1);               // PETAL_n
       path += Form("%s%d_%s%d_1/", getTRKPetalPattern(), petalcase, getTRKPetalLayerPattern(), layer); // PETALCASEx_LAYERy_1
-      // path += Form("%s%d_%s%d_%s%d_1/", getTRKPetalPattern(), petalcase, getTRKPetalLayerPattern(), layer, getTRKStavePattern(), layer);  // PETALCASEx_LAYERy_TRKStavey_1
-      path += Form("%s%d_%s%d_%s%d_1/", getTRKPetalPattern(), petalcase, getTRKPetalLayerPattern(), layer, getTRKChipPattern(), layer);   // PETALCASEx_LAYERy_TRKChipy_1
-      path += Form("%s%d_%s%d_%s%d_1/", getTRKPetalPattern(), petalcase, getTRKPetalLayerPattern(), layer, getTRKSensorPattern(), layer); // PETALCASEx_LAYERy_TRKSensory_1
+      const auto layerName = fmt::format("{}{}_{}{}", getTRKPetalPattern(), petalcase, getTRKPetalLayerPattern(), layer);
+      const auto half = chip >= 0 ? fmt::format("_H{}", chip) : std::string{};
+      path += fmt::format("{}_{}{}{}_1/{}_{}{}{}_1/", layerName, getTRKChipPattern(), layer, half,
+                          layerName, getTRKSensorPattern(), layer, half)
+                .c_str();
     }
   } else if (subDetID == 1) {                             // MLOT
     path += Form("%s%d_1/", getTRKLayerPattern(), layer); // TRKLayerx_1
@@ -657,7 +757,7 @@ int GeometryTGeo::extractNumberOfLayersMLOT()
 int GeometryTGeo::extractNumberOfPetalsVD() const
 {
   int numberOfPetals = 0;
-  TGeoVolume* trkV = gGeoManager->GetVolume(getTRKVolPattern());
+  TGeoVolume* trkV = getPetalParent();
   if (!trkV) {
     LOGP(fatal, "{} volume {} is not in the geometry", getName(), getTRKVolPattern());
     return 0;
@@ -713,9 +813,12 @@ int GeometryTGeo::extractNumberOfPetalsVD() const
 //__________________________________________________________________________
 int GeometryTGeo::extractNumberOfActivePartsVD() const
 {
+  if (getCADVacuumNode()) {
+    return extractNumberOfChipsPerPetalVD() * mNumberOfPetalsVD;
+  }
   // The number of active parts returned here is 36 = 4 petals * (3 layers + 6 disks)
   int numberOfParts = 0;
-  TGeoVolume* vdV = gGeoManager->GetVolume(getTRKVolPattern());
+  TGeoVolume* vdV = getPetalParent();
   if (!vdV) {
     LOGP(fatal, "{} volume {} is not in the geometry", getName(), getTRKVolPattern());
     return 0;
@@ -789,7 +892,7 @@ int GeometryTGeo::extractNumberOfDisksVD() const
 {
   // Count disks in the first petal (all petals are identical)
   int numberOfDisks = 0;
-  TGeoVolume* vdV = gGeoManager->GetVolume(getTRKVolPattern());
+  TGeoVolume* vdV = getPetalParent();
   if (!vdV) {
     LOGP(fatal, "{} volume {} is not in the geometry", getName(), getTRKVolPattern());
     return 0;
@@ -853,7 +956,7 @@ int GeometryTGeo::extractNumberOfLayersVD() const
 {
   // Count layers in the first petal (all petals are identical)
   int numberOfLayers = 0;
-  TGeoVolume* vdV = gGeoManager->GetVolume(getTRKVolPattern());
+  TGeoVolume* vdV = getPetalParent();
   if (!vdV) {
     LOGP(fatal, "{} volume {} is not in the geometry", getName(), getTRKVolPattern());
     return 0;
@@ -917,7 +1020,7 @@ int GeometryTGeo::extractNumberOfChipsPerPetalVD() const
 {
   // The number of chips per petal returned here is 9 for each layer = number of layers + number of quarters of disks per petal
   int numberOfChips = 0;
-  TGeoVolume* vdV = gGeoManager->GetVolume(getTRKVolPattern());
+  TGeoVolume* vdV = getPetalParent();
   if (!vdV) {
     LOGP(fatal, "{} volume {} is not in the geometry", getName(), getTRKVolPattern());
     return 0;

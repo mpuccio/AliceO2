@@ -12,6 +12,8 @@
 #include "TRKSimulation/Detector.h"
 
 #include "DetectorsBase/Stack.h"
+#include "CADSupport/CADGeometryUtils.h"
+#include "CommonUtils/FileSystemUtils.h"
 
 #include "TRKBase/Specs.h"
 #include "TRKBase/TRKBaseParam.h"
@@ -19,6 +21,9 @@
 #include "TRKSimulation/VDGeometryBuilder.h"
 #include "TRKSimulation/VDSensorRegistry.h"
 #include <TGeoVolume.h>
+#include <TGeoBoolNode.h>
+#include <TGeoCompositeShape.h>
+#include <TGeoTube.h>
 #include <TVirtualMC.h>
 #include <TVirtualMCStack.h>
 
@@ -33,6 +38,66 @@ namespace o2
 {
 namespace trk
 {
+
+namespace
+{
+void installIRISCAD(const std::string& filename, TGeoVolume& trk, TGeoVolume& barrel)
+{
+  if (barrel.GetNode("A3IP_1")) {
+    LOGP(fatal, "The IRIS CAD volume supplies the beam pipe. Skip the A3IP module");
+  }
+  const auto path = o2::utils::expandShellVarsInFileName(filename);
+  auto* fixture = TGeoVolume::Import(path.c_str(), "IRIS");
+  if (!fixture || !fixture->IsAssembly()) {
+    LOGP(fatal, "Could not import the IRIS CAD assembly from {}", path);
+  }
+  auto* vacuum = fixture->GetNode(GeometryTGeo::CADVacuumNode);
+  auto* outside = fixture->GetNode("IRISCADOutside_1");
+  auto* extension = fixture->GetNode("IRISBarrelAirExtension_1");
+  if (!vacuum || !outside || !extension || fixture->GetNdaughters() != 3) {
+    LOGP(fatal, "The IRIS CAD assembly requires vacuum, exterior and barrel extension nodes");
+  }
+
+  o2::cad::remapCADMedia(fixture, "IRISCAD");
+  trk.AddNode(vacuum->GetVolume(), 1, new TGeoHMatrix(*vacuum->GetMatrix()));
+  trk.AddNode(outside->GetVolume(), 1, new TGeoHMatrix(*outside->GetMatrix()));
+  auto* airToBarrel = new TGeoHMatrix(TGeoTranslation(0., 30., 0.));
+  airToBarrel->Multiply(extension->GetMatrix());
+  barrel.SetShape(new TGeoCompositeShape("IRISBarrelWithAirExtension",
+                                         new TGeoUnion(barrel.GetShape(), extension->GetVolume()->GetShape(), nullptr, airToBarrel)));
+
+  auto* silicon = gGeoManager->GetMedium("TRK_SILICON$");
+  const auto* firstLayer = gGeoManager->GetVolume("PETALCASE0_LAYER0");
+  if (!silicon || !firstLayer || firstLayer->GetNdaughters() < 1 || firstLayer->GetNdaughters() > 2) {
+    LOGP(fatal, "Missing silicon medium or IRIS CAD layer hierarchy");
+  }
+  const int halves = firstLayer->GetNdaughters();
+  for (int petal = 0; petal < 3; ++petal) {
+    for (int layer = 0; layer < constants::VD::petal::nLayers; ++layer) {
+      const auto layerName = fmt::format("{}{}_{}{}", GeometryTGeo::getTRKPetalPattern(), petal,
+                                         GeometryTGeo::getTRKPetalLayerPattern(), layer);
+      for (int half = 0; half < halves; ++half) {
+        const auto tag = halves == 2 ? fmt::format("_H{}", half) : std::string{};
+        const auto name = fmt::format("{}_{}{}{}", layerName, GeometryTGeo::getTRKSensorPattern(), layer, tag);
+        auto* sensor = gGeoManager->GetVolume(name.c_str());
+        if (!sensor) {
+          LOGP(fatal, "Missing IRIS CAD sensor {}", name);
+        }
+        sensor->SetMedium(silicon);
+        if (halves == 2) {
+          const auto chipName = fmt::format("{}_{}{}{}", layerName, GeometryTGeo::getTRKChipPattern(), layer, tag);
+          auto* chip = gGeoManager->GetVolume(chipName.c_str());
+          if (!chip) {
+            LOGP(fatal, "Missing IRIS CAD silicon body {}", chipName);
+          }
+          chip->SetMedium(silicon);
+        }
+        registerSensor(name, petal, VDSensorDesc::Region::Barrel, VDSensorDesc::Type::Curved, layer);
+      }
+    }
+  }
+}
+} // namespace
 
 float getDetLengthFromEta(const float eta, const float radius)
 {
@@ -444,34 +509,41 @@ void Detector::createGeometry()
 
   o2::trk::clearVDSensorRegistry();
 
-  if (trkPars.irisOpenFraction > 0.f && (trkPars.layoutVD == kIRISFullCyl || trkPars.layoutVD == kIRISFullCyl3InclinedWalls)) {
-    LOG(fatal) << "TRKBase.irisOpenFraction > 0 (open IRIS) is only available for the petal layouts (kIRIS4, kIRIS5, kIRIS4a), not for layout " << static_cast<int>(trkPars.layoutVD);
-  }
-
-  switch (trkPars.layoutVD) {
-    case kIRIS4:
-      LOG(info) << "Building VD with IRIS4 layout";
-      o2::trk::createIRIS4Geometry(vTRK);
-      break;
-    case kIRISFullCyl:
-      LOG(info) << "Building VD with IRIS fully cylindrical layout";
-      o2::trk::createIRISGeometryFullCyl(vTRK);
-      break;
-    case kIRISFullCyl3InclinedWalls:
-      LOG(info) << "Building VD with IRIS fully cylindrical layout with 3 inclined walls";
-      o2::trk::createIRISGeometry3InclinedWalls(vTRK);
-      break;
-    case kIRIS5:
-      LOG(info) << "Building VD with IRIS5 layout";
-      o2::trk::createIRIS5Geometry(vTRK);
-      break;
-    case kIRIS4a:
-      LOG(info) << "Building VD with IRIS4a layout";
-      o2::trk::createIRIS4aGeometry(vTRK);
-      break;
-    default:
-      LOG(fatal) << "Unknown VD layout option: " << static_cast<int>(trkPars.layoutVD);
-      break;
+  const bool useCAD = !trkPars.irisCADFile.empty();
+  if (useCAD) {
+    if (trkPars.irisOpenFraction > 0.f) {
+      LOG(fatal) << "TRKBase.irisOpenFraction applies to procedural IRIS petals. The CAD fixture supplies its own petal positions";
+    }
+    installIRISCAD(trkPars.irisCADFile, *vTRK, *vALIC);
+  } else {
+    if (trkPars.irisOpenFraction > 0.f && (trkPars.layoutVD == kIRISFullCyl || trkPars.layoutVD == kIRISFullCyl3InclinedWalls)) {
+      LOG(fatal) << "TRKBase.irisOpenFraction > 0 (open IRIS) is only available for the petal layouts (kIRIS4, kIRIS5, kIRIS4a), not for layout " << static_cast<int>(trkPars.layoutVD);
+    }
+    switch (trkPars.layoutVD) {
+      case kIRIS4:
+        LOG(info) << "Building VD with IRIS4 layout";
+        o2::trk::createIRIS4Geometry(vTRK);
+        break;
+      case kIRISFullCyl:
+        LOG(info) << "Building VD with IRIS fully cylindrical layout";
+        o2::trk::createIRISGeometryFullCyl(vTRK);
+        break;
+      case kIRISFullCyl3InclinedWalls:
+        LOG(info) << "Building VD with IRIS fully cylindrical layout with 3 inclined walls";
+        o2::trk::createIRISGeometry3InclinedWalls(vTRK);
+        break;
+      case kIRIS5:
+        LOG(info) << "Building VD with IRIS5 layout";
+        o2::trk::createIRIS5Geometry(vTRK);
+        break;
+      case kIRIS4a:
+        LOG(info) << "Building VD with IRIS4a layout";
+        o2::trk::createIRIS4aGeometry(vTRK);
+        break;
+      default:
+        LOG(fatal) << "Unknown VD layout option: " << static_cast<int>(trkPars.layoutVD);
+        break;
+    }
   }
 
   // Fill sensor names from registry right after geometry creation
@@ -495,9 +567,10 @@ void Detector::createGeometry()
   for (auto vd : mSensorName) {
     std::cout << "Volume name: " << vd << std::endl;
   }
-
-  mServices.excavateFromVacuum("IRIS_CUTOUTsh");
-  mServices.registerVacuum(vTRK);
+  if (!useCAD) {
+    mServices.excavateFromVacuum("IRIS_CUTOUTsh");
+    mServices.registerVacuum(vTRK);
+  }
 }
 
 void Detector::InitializeO2Detector()

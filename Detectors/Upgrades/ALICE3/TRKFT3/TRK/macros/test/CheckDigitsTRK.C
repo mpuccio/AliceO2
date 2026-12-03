@@ -12,7 +12,6 @@
 /// \file CheckDigits.C
 /// \brief Simple macro to check TRK digits
 
-#if !defined(__CLING__) || defined(__ROOTCLING__)
 #include <TCanvas.h>
 #include <TFile.h>
 #include <TH2F.h>
@@ -30,15 +29,113 @@
 #include "SimulationDataFormat/ConstMCTruthContainer.h"
 #include "SimulationDataFormat/IOMCTruthContainerView.h"
 #include "SimulationDataFormat/MCCompLabel.h"
-#include "DetectorsBase/GeometryManager.h"
 #include "ITSMFTSimulation/AlpideSimResponse.h"
-#include "CCDB/BasicCCDBManager.h"
 
 #include "DataFormatsTRKFT3/ROFRecord.h"
 
+#if !defined(__CLING__) || defined(__ROOTCLING__)
+#include "CCDB/BasicCCDBManager.h"
+#include "DetectorsBase/GeometryManager.h"
 #endif
 
-#define ENABLE_UPGRADES
+#include <TH1D.h>
+#include <TLegend.h>
+#include <TMCProcess.h>
+#include <TTreeReader.h>
+#include <TTreeReaderValue.h>
+#include "SimulationDataFormat/MCTrack.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
+#include <unordered_map>
+
+namespace
+{
+using Segmentation = o2::trk::SegmentationChip;
+using VDPoint = o2::math_utils::Point3D<float>;
+constexpr double cmToMicrons = 1.e4;
+
+struct VDZCrossing {
+  int layer;
+  float hitZ;
+  bool ambiguous = false;
+  std::vector<uint32_t> firedPixels;
+  double binaryResidual = 0.;
+  double chargeResidual = 0.;
+  double charge = 0.;
+};
+
+// On a folded sensor, find the reference on the physical chord before unrolling.
+bool getVDReferenceZ(int layer, const VDPoint& start, const VDPoint& end, double depth, float& hitZ)
+{
+  auto localDepth = [layer](const VDPoint& p) {
+    return Segmentation::curvedToFlat(layer, p.X(), p.Y()).Y();
+  };
+  const double a = localDepth(start), b = localDepth(end);
+  if (a == b || depth < std::min(a, b) || depth > std::max(a, b)) {
+    return false;
+  }
+  double fraction = (depth - a) / (b - a);
+  if (Segmentation::isFoldedVD(layer)) {
+    double low = 0., high = 1.;
+    for (int i = 0; i < 32; ++i) {
+      fraction = (low + high) / 2.;
+      if ((localDepth(VDPoint(start + fraction * (end - start))) < depth) == (a < b)) {
+        low = fraction;
+      } else {
+        high = fraction;
+      }
+    }
+  }
+  hitZ = start.Z() + fraction * (end.Z() - start.Z());
+  return true;
+}
+
+struct ZSeries {
+  const TH1D* histogram;
+  TString label;
+  int colour;
+  int style = 1;
+};
+
+void drawZPanel(const std::vector<ZSeries>& series, const char* title, double min, double max, int legendColumns = 1)
+{
+  gPad->SetLeftMargin(0.13);
+  gPad->SetBottomMargin(0.14);
+  gPad->SetTicks(1, 1);
+  std::vector<std::unique_ptr<TH1D>> curves;
+  double peak = 0.;
+  for (const auto& source : series) {
+    auto& curve = curves.emplace_back(static_cast<TH1D*>(source.histogram->Clone()));
+    curve->SetDirectory(nullptr);
+    curve->SetStats(false);
+    curve->SetLineColor(source.colour);
+    curve->SetLineStyle(source.style);
+    curve->SetLineWidth(3);
+    curve->GetXaxis()->SetRangeUser(min, max);
+    if (curve->GetEntries() > 0.) {
+      curve->Scale(1. / curve->GetEntries());
+    }
+    peak = std::max(peak, curve->GetMaximum());
+  }
+  auto* legend = new TLegend(legendColumns == 1 ? 0.58 : 0.40, 0.71, 0.9, 0.88);
+  legend->SetNColumns(legendColumns);
+  legend->SetBorderSize(0);
+  legend->SetFillStyle(0);
+  legend->SetBit(TObject::kCanDelete);
+  for (size_t i = 0; i < curves.size(); ++i) {
+    curves[i]->SetTitle(title);
+    curves[i]->SetMinimum(0.);
+    curves[i]->SetMaximum(peak > 0. ? 1.5 * peak : 1.);
+    auto* drawn = curves[i]->DrawCopy(i == 0 ? "HIST" : "HIST SAME");
+    legend->AddEntry(drawn, series[i].label, "l");
+  }
+  legend->Draw();
+}
+} // namespace
 
 void addTLines(float pitch)
 {
@@ -76,7 +173,7 @@ void addTLines(float pitch)
 }
 
 void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile = "o2sim_HitsTRK.root", std::string inputGeom = "o2sim_geometry.root",
-                    std::string localRespFile = "") // empty: APTS response from CCDB, as in the digitizer
+                    std::string localRespFile = "", std::string zReferenceFile = "", std::string kineFile = "")
 
 {
   gStyle->SetPalette(55);
@@ -89,6 +186,10 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
 
   using o2::trk::SegmentationChip;
 
+  std::error_code pathError;
+  if (!zReferenceFile.empty() && std::filesystem::equivalent(zReferenceFile, "CheckDigits.root", pathError)) {
+    throw std::runtime_error("CheckDigitsTRK: run in a separate directory to preserve the reference CheckDigits.root");
+  }
   TFile* f = TFile::Open("CheckDigits.root", "recreate");
 
   TNtuple* nt = new TNtuple("ntd", "digit ntuple", "id:x:y:z:rowD:colD:rowH:colH:xlH:zlH:xlcH:zlcH:dx:dz");
@@ -178,8 +279,33 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
   TTree* hitTree = (TTree*)hitFile->Get("o2sim");
   int nevH = hitTree->GetEntries(); // hits are stored as one event per entry
   std::vector<std::vector<o2::trkft3::Hit>*> hitArray(nevH, nullptr);
-
   std::vector<std::unordered_map<uint64_t, int>> mc2hitVec(nevH);
+  std::vector<std::unordered_map<uint64_t, VDZCrossing>> vdZCrossings(nevH);
+  std::unique_ptr<TFile> kineInput;
+  TTree* kineTree = nullptr;
+  std::vector<o2::MCTrack> kineTracks;
+  auto* tracks = &kineTracks;
+  if (!kineFile.empty()) {
+    kineInput.reset(TFile::Open(kineFile.c_str(), "READ"));
+    kineTree = kineInput ? kineInput->Get<TTree>("o2sim") : nullptr;
+    if (!kineTree || kineTree->GetEntries() != nevH || kineTree->SetBranchAddress("MCTrack", &tracks) < 0) {
+      throw std::runtime_error("CheckDigitsTRK: kinematics must match the hit events");
+    }
+  }
+
+  auto makeVDHistograms = [nVDLayers](const char* name, int bins, double min, double max) {
+    std::vector<std::unique_ptr<TH1D>> histograms;
+    for (int layer = 0; layer < nVDLayers; ++layer) {
+      auto& hist = histograms.emplace_back(std::make_unique<TH1D>(Form("%sL%d", name, layer), "", bins, min, max));
+      hist->SetDirectory(nullptr);
+      hist->SetStatOverflows(TH1::kConsider);
+    }
+    return histograms;
+  };
+  auto vdPixelZ = makeVDHistograms("vdZPixel", 257, -64.25, 64.25);
+  auto vdBinaryZ = makeVDHistograms("vdZBinaryCentroid", 257, -64.25, 64.25);
+  auto vdChargeZ = makeVDHistograms("vdZSimChargeCentroid", 257, -64.25, 64.25);
+  auto vdPhase = makeVDHistograms("vdZColumnPhase", 20, 0., 1.);
 
   // Digits — per-layer branches
   TFile* digFile = TFile::Open(digifile.data());
@@ -203,17 +329,35 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
     ++nDigitLayers;
   }
 
+  if (digTree->GetEntries() > 1) {
+    Warning("CheckDigitsTRK", "Reading the first digit time frame from %s", digifile.c_str());
+  }
   digTree->GetEntry(0);
 
   // Load all MC hit events upfront and build the hit lookup map.
   for (int im = 0; im < nevH; ++im) {
+    if (kineTree && kineTree->GetEntry(im) <= 0) {
+      throw std::runtime_error("CheckDigitsTRK: could not read the primary tracks");
+    }
     hitTree->SetBranchAddress("TRKHit", &hitArray[im]);
     hitTree->GetEntry(im);
     auto& mc2hit = mc2hitVec[im];
     for (int ih = hitArray[im]->size(); ih--;) {
       const auto& hit = (*hitArray[im])[ih];
-      uint64_t key = (uint64_t(hit.GetTrackID()) << 32) + hit.GetDetectorID();
+      const int chip = hit.GetDetectorID(), track = hit.GetTrackID();
+      const uint64_t key = (uint64_t(track) << 32) + chip;
       mc2hit.emplace(key, ih);
+      if (chip >= nChips || gman->getSubDetID(chip) != 0 || gman->getDisk(chip) >= 0 ||
+          (kineTree && (track < 0 || static_cast<size_t>(track) >= tracks->size() || !(*tracks)[track].isPrimary()))) {
+        continue;
+      }
+      const int layer = gman->getLayer(chip);
+      const auto& matrix = gman->getMatrixL2G(chip);
+      float hitZ;
+      if (getVDReferenceZ(layer, matrix ^ hit.GetPosStart(), matrix ^ hit.GetPos(), yPlaneVD, hitZ)) {
+        auto [crossing, inserted] = vdZCrossings[im].try_emplace(key, VDZCrossing{layer, hitZ});
+        crossing->second.ambiguous = !inserted;
+      }
     }
   }
 
@@ -253,9 +397,13 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
         }
 
         if (subDetID != 0) {
-          seg.detectorToLocal(ix, iz, x, z, subDetID, layer, disk);
-        } else if (subDetID == 0) {
-          seg.detectorToLocal(ix, iz, x_flat, z_flat, subDetID, layer, disk);
+          if (!seg.detectorToLocal(ix, iz, x, z, subDetID, layer, disk)) {
+            continue;
+          }
+        } else {
+          if (!seg.detectorToLocal(ix, iz, x_flat, z_flat, subDetID, layer, disk)) {
+            continue;
+          }
           o2::math_utils::Vector2D<float> xyCurved = seg.flatToCurved(layer, x_flat, 0.);
           x = xyCurved.X();
           y = xyCurved.Y();
@@ -266,11 +414,15 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
         o2::math_utils::Point3D<float> locDF(-1, -1, -1); // local Digit flat
 
         Int_t chipID = (*digArr[iLayer])[iDigit].getChipIndex();
-        auto lab = (labels.getLabels(iDigit))[0];
+        const auto contributors = labels.getLabels(iDigit);
+        if (contributors.empty()) {
+          continue;
+        }
+        const auto& lab = contributors.front();
 
         int trID = lab.getTrackID();
 
-        if (!lab.isValid()) { // not a noise
+        if (!lab.isValid() || lab.getEventID() >= nevH) {
           continue;
         }
 
@@ -280,6 +432,25 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
 
         // get MC info
         uint64_t key = (uint64_t(trID) << 32) + chipID;
+        if (subDetID == 0 && contributors.size() == 1 && lab.getSourceID() == 0) {
+          auto& crossings = vdZCrossings[lab.getEventID()];
+          auto match = crossings.find(key);
+          if (match != crossings.end() && !match->second.ambiguous) {
+            auto& cross = match->second;
+            const double dz = (static_cast<double>(cross.hitZ) - z_flat) * cmToMicrons;
+            vdPixelZ[layer]->Fill(dz);
+            const auto pixel = (static_cast<uint32_t>(ix) << 16) | static_cast<uint32_t>(iz);
+            if (std::find(cross.firedPixels.begin(), cross.firedPixels.end(), pixel) == cross.firedPixels.end()) {
+              cross.firedPixels.push_back(pixel);
+              cross.binaryResidual += dz;
+            }
+            const auto charge = (*digArr[iLayer])[iDigit].getCharge();
+            if (charge > 0) {
+              cross.charge += charge;
+              cross.chargeResidual += charge * dz;
+            }
+          }
+        }
         auto hitEntry = mc2hit->find(key);
 
         if (hitEntry == mc2hit->end()) {
@@ -493,6 +664,89 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
   Info("OT |z|<2", "RMS(dxH)=%.1f mu", h->GetRMS(2) * 1e4);
   Info("OT |z|<2", "RMS(dzH)=%.1f mu", h->GetRMS(1) * 1e4);
   canvdXdZHit->SaveAs("trkdigits_dxH_vs_dzH.pdf");
+
+  if (nVDLayers > 0) {
+    for (const auto& event : vdZCrossings) {
+      for (const auto& [key, cross] : event) {
+        if (cross.firedPixels.empty()) {
+          continue;
+        }
+        const int layer = cross.layer;
+        vdBinaryZ[layer]->Fill(cross.binaryResidual / cross.firedPixels.size());
+        if (cross.charge > 0.) {
+          vdChargeZ[layer]->Fill(cross.chargeResidual / cross.charge);
+        }
+        const double phase = (cross.hitZ + 0.5 * SegmentationChip::getLengthVD(layer)) / SegmentationChip::PitchColVD;
+        vdPhase[layer]->Fill(phase - std::floor(phase));
+      }
+    }
+
+    std::unique_ptr<TFile> reference;
+    const TH1D* referenceL0 = nullptr;
+    auto legacyReference = std::make_unique<TH1D>("vdZLegacyReference", "", 257, -64.25, 64.25);
+    legacyReference->SetDirectory(nullptr);
+    if (!zReferenceFile.empty()) {
+      reference.reset(TFile::Open(zReferenceFile.c_str(), "READ"));
+      if (reference && !reference->IsZombie()) {
+        referenceL0 = reference->Get<TH1D>("vdZPixelL0");
+        if (!referenceL0) {
+          // Older CheckDigits.root files have only the ntuple. Use the current
+          // geometry's chip IDs for a reference made with the same layout.
+          if (auto* refDigits = reference->Get<TTree>("ntd"); refDigits && refDigits->GetBranch("id") && refDigits->GetBranch("dz")) {
+            TTreeReader reader(refDigits);
+            TTreeReaderValue<float> chip(reader, "id"), dz(reader, "dz");
+            while (reader.Next()) {
+              const int id = *chip;
+              if (id >= 0 && id < nChips && gman->getSubDetID(id) == 0 && gman->getDisk(id) < 0 && gman->getLayer(id) == 0) {
+                legacyReference->Fill(*dz * cmToMicrons);
+              }
+            }
+            referenceL0 = legacyReference.get();
+          }
+        }
+      }
+      if (!referenceL0 || referenceL0->GetEntries() == 0) {
+        Warning("CheckDigitsTRK", "No L0 residuals found in reference %s", zReferenceFile.c_str());
+        referenceL0 = nullptr;
+      }
+    }
+
+    constexpr std::array colours{kBlue + 2, kOrange + 7, kTeal + 3, kMagenta + 2};
+    std::vector<ZSeries> l0{{vdPixelZ.front().get(), "Current sample", colours.front()}};
+    if (referenceL0) {
+      l0.insert(l0.begin(), {referenceL0, "Reference sample", kGray + 2});
+    }
+    std::vector<ZSeries> pixel, centroid, phase;
+    f->cd();
+    for (int layer = 0; layer < nVDLayers; ++layer) {
+      const int colour = colours[layer % colours.size()];
+      pixel.push_back({vdPixelZ[layer].get(), Form("L%d", layer), colour});
+      centroid.push_back({vdBinaryZ[layer].get(), Form("L%d binary", layer), colour});
+      if (vdChargeZ[layer]->GetEntries() > 0) {
+        centroid.push_back({vdChargeZ[layer].get(), Form("L%d sim. charge", layer), colour, 2});
+      }
+      phase.push_back({vdPhase[layer].get(), Form("L%d", layer), colour});
+      for (auto* hist : {vdPixelZ[layer].get(), vdBinaryZ[layer].get(), vdChargeZ[layer].get(), vdPhase[layer].get()}) {
+        hist->Write();
+      }
+      Info("CheckDigitsTRK", "VD L%d z: %.0f digits, %.0f binary centroids (sigma %.3f um), %.0f sim-charge centroids (sigma %.3f um)",
+           layer, vdPixelZ[layer]->GetEntries(), vdBinaryZ[layer]->GetEntries(), vdBinaryZ[layer]->GetStdDev(),
+           vdChargeZ[layer]->GetEntries(), vdChargeZ[layer]->GetStdDev());
+    }
+    auto* canvas = new TCanvas("vdZReadout", "VD longitudinal readout", 1250, 875);
+    canvas->Divide(2, 2, 0.012, 0.015);
+    canvas->cd(1);
+    drawZPanel(l0, "L0 pixel residual;Hit z #minus pixel z (#mum);Fraction per bin", -17., 17.);
+    canvas->cd(2);
+    drawZPanel(pixel, "VD pixel residual;Hit z #minus pixel z (#mum);Fraction per bin", -28., 28.);
+    canvas->cd(3);
+    drawZPanel(centroid, "VD centroid residual;Hit z #minus centroid z (#mum);Fraction per bin", -24., 24., 2);
+    canvas->cd(4);
+    drawZPanel(phase, "Truth hit position within a column;Column phase (0 = edge, 0.5 = centre);Fraction per bin", 0., 1.);
+    canvas->SaveAs("trkdigits_vd_z_readout.pdf");
+    f->cd();
+    canvas->Write();
+  }
 
   f->Write();
   f->Close();

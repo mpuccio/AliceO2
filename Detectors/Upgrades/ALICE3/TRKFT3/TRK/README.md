@@ -18,6 +18,7 @@ Configurables for various sub-detectors are presented in the following Table:
 | `TRKBase.irisOpenFraction` | `0` (default, closed) to `1` (fully open) | IRIS opening (injection position), petal layouts `kIRIS4`, `kIRIS5`, `kIRIS4a` only. As in the real IRIS, each petal slides without rotating, perpendicular to its bisector (counter-clockwise seen from +z), along the edge it shares with its neighbour. The full slide is the one that opens the beam aperture to `irisOpenAperture`, stopped earlier if the petals come within `irisOpenBeamPipeMargin` of the beam pipe (r = 5.6 cm); the petals slide this fraction of it, e.g. `0.25`, `0.5`, `0.75`, `1`. The slide and the resulting aperture are printed in the log |
 | `TRKBase.irisOpenAperture` | radius in cm (default `1.5`) | beam aperture the petals slide open to when fully open |
 | `TRKBase.irisOpenBeamPipeMargin` | clearance in cm (default `0.05`) | gap kept between the open petals and the beam pipe |
+| `TRKBase.irisCADFile` | ROOT file with a prepared `IRIS` assembly | Optional CAD geometry for IRIS and its beam pipe. Run with the A3IP module disabled. The assembly supplies the petal positions. |
 | `TRKBase.layoutMLOT` | `kCylindrical`, `kSegmented` (default), `kSimplifiedRealistic` | `kCylindrical`: simple silicon tubes. `kSegmented`: Turbo ML + solid-module OT. `kSimplifiedRealistic`: same ML as `kSegmented`, but a detailed OT barrel (see below) |
 | `TRKBase.layoutSRV` | `kPeacockv1` (default), `kLOISymm` | `kLOISymm` produces radially symmetric service volumes, as used in the LoI |
 | `TRKBase.otBarrelWallThickness` | thickness in cm (default `0.2`) | Carbon fibre separation walls of the OT quarter barrels — side panels and mid-rapidity disks (`kPeacockv1` + `kSimplifiedRealistic`); `0` disables them. Does not cover the load-bearing outer shell (4 mm) |
@@ -38,6 +39,43 @@ o2-sim-serial-run5 -n 1 -g pythia8hi -m A3IP TRK TF3 \
   --configKeyValues "TRKBase.layoutVD=kIRIS4;TRKBase.irisOpenFraction=1"
 ```
 and half open with `"TRKBase.layoutVD=kIRIS4;TRKBase.irisOpenFraction=0.5"`.
+
+### CAD geometry
+
+The CAD assembly contains `IRISCADVacuum_1`, `IRISCADOutside_1` and
+`IRISBarrelAirExtension_1` in the TRK frame. The vacuum contains the three
+numbered `PETAL` assemblies, each with three VD layer assemblies. The
+split silicon layout has two chip and sensor volumes per layer, with
+`_H0` for the negative-z half and `_H1` for the positive-z half.
+Sensor IDs run in petal, layer, then half order. Use matching dimensions
+across the halves and petals on each layer. The folded L0 shape is the
+union of a centred cylindrical sector and two tangent boxes. The
+digitiser samples each folded hit in physical coordinates and unfolds its
+deposition points for pixel response. L1 and L2 use centred cylindrical
+sectors. The original one-chip cylindrical geometry keeps its existing names.
+
+## Longitudinal digit QA
+
+[`CheckDigitsTRK.C`](macros/test/CheckDigitsTRK.C) writes
+`trkdigits_vd_z_readout.pdf` and stores the `vdZReadout` canvas and
+histograms in `CheckDigits.root`. The four panels show L0 pixel residuals,
+pixel residuals by layer, centroid residuals by layer, and the truth hit
+position within a pixel column. A residual is the difference between the
+Geant4 hit at the response plane and the pixel centre or centroid.
+
+The solid centroid curves give each unique fired pixel equal weight.
+The dashed curves use simulated collected charge from
+`Digit::getCharge()`. The current digit stores a time-of-arrival
+timestamp and has no time-over-threshold value. A centroid groups
+unambiguously labelled pixels from one track, event and sensor. Pixels
+with multiple MC contributors are excluded.
+
+The optional fifth argument is a reference `CheckDigits.root` for
+the L0 comparison. With an older reference file, the macro interprets
+the chip IDs using the current geometry, so both runs must use the same
+layout. The optional sixth argument is the matching `o2sim_Kine.root`.
+It restricts the four panels to primary tracks. The macro reads the first
+digit time frame.
 
 ## Custom Geometry Configuration
 

@@ -136,7 +136,7 @@ void o2::trkft3::ChipDigitsContainer::addNoise(UInt_t rof, const o2::trkft3::Dig
 
   if (subDetID == 0) {
     maxRows = o2::trk::SegmentationChip::getNRowsVD(layer);
-    maxCols = o2::trk::constants::VD::petal::layer::nCols;
+    maxCols = o2::trk::SegmentationChip::getNColsVD(layer);
   } else {
     maxRows = o2::trk::constants::moduleMLOT::chip::nRows;
     maxCols = o2::trk::constants::moduleMLOT::chip::nCols;
