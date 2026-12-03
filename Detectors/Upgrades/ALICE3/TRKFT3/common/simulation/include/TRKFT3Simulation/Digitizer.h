@@ -30,6 +30,7 @@
 #include "DetectorsCommonDataFormats/DetID.h"
 #include "FT3Base/GeometryTGeo.h"
 #include "TRKBase/GeometryTGeo.h"
+#include "TRKBase/SegmentationChip.h"
 #include "DataFormatsTRKFT3/Digit.h"
 #include "DataFormatsTRKFT3/ROFRecord.h"
 #include "CommonDataFormat/InteractionRecord.h"
@@ -121,7 +122,7 @@ class Digitizer
   int getNCols(int subDetID, int layer)
   {
     if (subDetID == 0) { // VD
-      return o2::trk::constants::VD::petal::layer::nCols;
+      return o2::trk::SegmentationChip::getNColsVD(layer);
     } else if (subDetID == 1 || subDetID == 2) { // ML/OT: the smallest element is a chip of 470 rows and 640 cols
       return o2::trk::constants::moduleMLOT::chip::nCols;
     }

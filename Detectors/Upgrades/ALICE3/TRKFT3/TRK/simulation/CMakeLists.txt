@@ -20,7 +20,8 @@ o2_add_library(TRKSimulation
                                      O2::DataFormatsTRKFT3
                                      O2::ITSMFTSimulation
                                      O2::DetectorsRaw
-                                     O2::SimulationDataFormat)
+                                     O2::SimulationDataFormat
+               PRIVATE_LINK_LIBRARIES O2::CADSupport)
 
 o2_target_root_dictionary(TRKSimulation
                           HEADERS include/TRKSimulation/Detector.h

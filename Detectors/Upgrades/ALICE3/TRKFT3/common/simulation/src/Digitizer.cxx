@@ -19,6 +19,7 @@
 
 #include <TRandom.h>
 // #include <climits>
+#include <algorithm>
 #include <vector>
 #include <iostream>
 #include <numeric>
@@ -417,15 +418,24 @@ void Digitizer<DetID>::processHit(const o2::trkft3::Hit& hit, uint32_t& maxFr, i
   math_utils::Vector3D<float> xyzLocS(matrix ^ (hit.GetPosStart())); // start position in sensor frame
   math_utils::Vector3D<float> xyzLocE(matrix ^ (hit.GetPos()));      // end position in sensor frame
 
-  if (subDetID == 0) { // VD - need to take into account for the curved layers. TODO: consider the disks
-    // transform the point on the curved surface to a flat one
-    math_utils::Vector2D<float> xyFlatS = Segmentation::curvedToFlat(layer, xyzLocS.x(), xyzLocS.y());
-    math_utils::Vector2D<float> xyFlatE = Segmentation::curvedToFlat(layer, xyzLocE.x(), xyzLocE.y());
-    LOG(debug) << "Called curved to flat: " << xyzLocS.x() << " -> " << xyFlatS.x() << ", " << xyzLocS.y() << " -> " << xyFlatS.y();
-    // update the local coordinates with the flattened ones
-    xyzLocS.SetXYZ(xyFlatS.x(), xyFlatS.y(), xyzLocS.Z());
-    xyzLocE.SetXYZ(xyFlatE.x(), xyFlatE.y(), xyzLocE.Z());
+  const bool folded = subDetID == 0 && Segmentation::isFoldedVD(layer);
+  const auto flatten = [layer](const math_utils::Vector3D<float>& position) {
+    const auto xy = Segmentation::curvedToFlat(layer, position.X(), position.Y());
+    return math_utils::Vector3D<float>(xy.X(), xy.Y(), position.Z());
+  };
+  if (subDetID == 0 && !folded) {
+    xyzLocS = flatten(xyzLocS);
+    xyzLocE = flatten(xyzLocE);
   }
+  // A folded hit can cross a join. Sample its chord in physical coordinates
+  // and unfold each deposition point in the piece where the point lands.
+  const auto readoutPosition = [&](const math_utils::Vector3D<float>& position) {
+    return folded ? flatten(position) : position;
+  };
+  const auto getPixel = [&](const math_utils::Vector3D<float>& position, int& row, int& col) {
+    const auto flat = readoutPosition(position);
+    return Segmentation::localToDetector(flat.X(), flat.Z(), row, col, subDetID, layer, disk);
+  };
 
   // std::cout<<"Printing example of point in 0.35 0.35 0 in global frame: "<<std::endl;
   // math_utils::Point3D<float> examplehitGlob(0.35, 0.35, 0);
@@ -447,7 +457,7 @@ void Digitizer<DetID>::processHit(const o2::trkft3::Hit& hit, uint32_t& maxFr, i
 
   /// here it is the control whether the hit is in the sensitive matrix based on the segmentation
   // get entrance pixel row and col
-  while (!Segmentation::localToDetector(xyzLocS.X(), xyzLocS.Z(), rowS, colS, subDetID, layer, disk)) { // guard-ring ?
+  while (!getPixel(xyzLocS, rowS, colS)) { // guard-ring ?
     if (++nSkip >= nSteps) {
       LOG(debug) << "Did not enter to sensitive matrix, " << nSkip << " >= " << nSteps;
       return; // did not enter to sensitive matrix
@@ -456,7 +466,7 @@ void Digitizer<DetID>::processHit(const o2::trkft3::Hit& hit, uint32_t& maxFr, i
   }
 
   // get exit pixel row and col
-  while (!Segmentation::localToDetector(xyzLocE.X(), xyzLocE.Z(), rowE, colE, subDetID, layer, disk)) { /// for the moment chipID = bigger element
+  while (!getPixel(xyzLocE, rowE, colE)) {
     if (++nSkip >= nSteps) {
       LOG(debug) << "Did not enter to sensitive matrix, " << nSkip << " >= " << nSteps;
       return; // did not enter to sensitive matrix
@@ -473,6 +483,18 @@ void Digitizer<DetID>::processHit(const o2::trkft3::Hit& hit, uint32_t& maxFr, i
   }
   if (colS > colE) {
     std::swap(colS, colE);
+  }
+  if (folded) {
+    auto position = xyzLocS;
+    for (int i = 0; i < nSteps - nSkip; ++i, position += step) {
+      int row, col;
+      if (getPixel(position, row, col)) {
+        rowS = std::min(rowS, row);
+        rowE = std::max(rowE, row);
+        colS = std::min(colS, col);
+        colE = std::max(colE, col);
+      }
+    }
   }
   rowS -= AlpideRespSimMat::NPix / 2;
   rowE += AlpideRespSimMat::NPix / 2;
@@ -512,13 +534,21 @@ void Digitizer<DetID>::processHit(const o2::trkft3::Hit& hit, uint32_t& maxFr, i
   // local coordinates has Y = +SensorLayerThickness/2
   // LOG(info)<<"SubdetID = " << subDetID<< " shift: "<<mSimRespVDShift<<" or "<<mSimRespMLOTShift;
   // LOG(info)<< " Before shift: S = " << xyzLocS.Y()*1e4 << "  E = " << xyzLocE.Y()*1e4;
-  xyzLocS.SetY(xyzLocS.Y() + ((subDetID == 0) ? mSimRespVDShift : mSimRespMLOTShift));
+  const float depthShift = subDetID == 0 ? mSimRespVDShift : mSimRespMLOTShift;
+  if (!folded) {
+    xyzLocS.SetY(xyzLocS.Y() + depthShift);
+  }
   // LOG(info)<< " After shift: S = " << xyzLocS.Y()*1e4 << "  E = " << xyzLocE.Y()*1e4;
 
   // collect charge in every pixel which might be affected by the hit
   for (int iStep = nSteps; iStep--;) {
     // Get the pixel ID
-    Segmentation::localToDetector(xyzLocS.X(), xyzLocS.Z(), row, col, subDetID, layer, disk);
+    const auto readout = readoutPosition(xyzLocS);
+    const bool valid = Segmentation::localToDetector(readout.X(), readout.Z(), row, col, subDetID, layer, disk);
+    if (folded && !valid) {
+      xyzLocS += step;
+      continue;
+    }
     if (row != rowPrev || col != colPrev) { // update pixel and coordinates of its center
       if (!Segmentation::detectorToLocal(row, col, cRowPix, cColPix, subDetID, layer, disk)) {
         continue; // should not happen
@@ -533,7 +563,16 @@ void Digitizer<DetID>::processHit(const o2::trkft3::Hit& hit, uint32_t& maxFr, i
     if (subDetID == 0) { // VD
       rowMax = 0.5f * Segmentation::PitchRowVD * mSimRespVDScaleX;
       colMax = 0.5f * Segmentation::PitchColVD * mSimRespVDScaleZ;
-      rspmat = resp->getResponse(mSimRespVDScaleX * (xyzLocS.X() - cRowPix), mSimRespVDScaleZ * (xyzLocS.Z() - cColPix), xyzLocS.Y(), flipRow, flipCol, rowMax, colMax);
+      const float depth = folded ? readout.Y() + depthShift : readout.Y();
+      float rowOffset = mSimRespVDScaleX * (readout.X() - cRowPix);
+      float colOffset = mSimRespVDScaleZ * (readout.Z() - cColPix);
+      if (folded) {
+        // Pixel selection already succeeded. Subtraction of local positions
+        // can round their offset past a half-pixel response boundary.
+        rowOffset = std::clamp(rowOffset, -rowMax, rowMax);
+        colOffset = std::clamp(colOffset, -colMax, colMax);
+      }
+      rspmat = resp->getResponse(rowOffset, colOffset, depth, flipRow, flipCol, rowMax, colMax);
     } else { // ML/OT
       rowMax = 0.5f * Segmentation::PitchRowMLOT * mSimRespMLOTScaleX;
       colMax = 0.5f * Segmentation::PitchColMLOT * mSimRespMLOTScaleZ;

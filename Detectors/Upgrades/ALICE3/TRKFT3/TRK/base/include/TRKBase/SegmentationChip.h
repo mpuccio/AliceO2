@@ -15,6 +15,9 @@
 #ifndef ALICEO2_TRK_SEGMENTATIONCHIP_H_
 #define ALICEO2_TRK_SEGMENTATIONCHIP_H_
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <type_traits>
 #include <fairlogger/Logger.h>
 
@@ -73,11 +76,36 @@ class SegmentationChip
   static constexpr std::array<double, constants::VD::petal::nLayers> radiiVD = constants::VD::petal::layer::radii;
 
   static inline int sNPetalsVD = -1; // not set
-  static void setNumberOfPetalsVD(int n) { sNPetalsVD = n; }
+  static void setNumberOfPetalsVD(int n)
+  {
+    sNPetalsVD = n;
+    sCADDimensions = {};
+  }
+  static void setCADDimensions(int layer, double radius, double halfAngle, double length,
+                               double leftWing = 0., double rightWing = 0.)
+  {
+    sCADDimensions[layer] = {radius, halfAngle, length, leftWing, rightWing};
+  }
+  static bool isFoldedVD(int layer)
+  {
+    return sCADDimensions[layer].leftWing > 0.;
+  }
+  static double getRadiusVD(int layer)
+  {
+    return sCADDimensions[layer].radius > 0.f ? sCADDimensions[layer].radius : radiiVD[layer];
+  }
+  static float getLengthVD(int layer)
+  {
+    return sCADDimensions[layer].length > 0.f ? sCADDimensions[layer].length : constants::VD::petal::layer::length;
+  }
   static float getWidthVD(int layer) // get the width of the petal according to the simulated geometry (supported: kIRIS4 (4 petals), kIRIS4a (3 petals), kIRISFullCyl)
   {
     if (sNPetalsVD < 1) {
       LOGP(fatal, "SegmentationChip: VD number of petals not set. GeometryTGeo::Build() must be called before using the VD segmentation");
+    }
+    const auto& cad = sCADDimensions[layer];
+    if (cad.radius > 0.) {
+      return cad.width();
     }
     if (sNPetalsVD == 1) { // FullCyl: 360°, no gap
       return 2 * M_PI * constants::VD::petal::layer::radii[layer];
@@ -85,6 +113,11 @@ class SegmentationChip
     return constants::VD::petal::layer::radii[layer] * 2 * M_PI / sNPetalsVD - constants::VD::petal::layer::gaps[layer];
   }
   static int getNRowsVD(int layer) { return static_cast<int>(getWidthVD(layer) / PitchRowVD); }
+  static int getNColsVD(int layer)
+  {
+    return sCADDimensions[layer].length > 0.f ? static_cast<int>(getLengthVD(layer) / PitchColVD)
+                                              : constants::VD::petal::layer::nCols;
+  }
 
   /// Transformation from Geant detector centered local coordinates (cm) to
   /// Pixel cell numbers iRow and iCol.
@@ -128,7 +161,7 @@ class SegmentationChip
       pitchRow = PitchRowVD;
       pitchCol = PitchColVD;
       maxWidth = getWidthVD(layer);
-      maxLength = constants::VD::petal::layer::length;
+      maxLength = getLengthVD(layer);
       // TODO: change this to use the layer and disk
     } else if (subDetID == 1 || subDetID == 2) {
       pitchRow = PitchRowMLOT;
@@ -147,7 +180,7 @@ class SegmentationChip
     float maxWidth(0), maxLength(0);
     if (subDetID == 0) {
       maxWidth = getWidthVD(layer);
-      maxLength = constants::VD::petal::layer::length;
+      maxLength = getLengthVD(layer);
       // TODO: change this to use the layer and disk
     } else if (subDetID == 1 || subDetID == 2) { // ML/OT
       maxWidth = constants::moduleMLOT::chip::width - constants::moduleMLOT::chip::passiveEdgeReadOut;
@@ -163,7 +196,7 @@ class SegmentationChip
     int nRows(0), nCols(0);
     if (subDetID == 0) {
       nRows = getNRowsVD(layer);
-      nCols = constants::VD::petal::layer::nCols;
+      nCols = getNColsVD(layer);
       // TODO: change this to use the layer and disk
     } else if (subDetID == 1 || subDetID == 2) {
       nRows = constants::moduleMLOT::chip::nRows;
@@ -209,7 +242,7 @@ class SegmentationChip
     /// zCol = iCol * pitch - half chip lenght
     if (subDetID == 0) {
       xRow = 0.5 * (getWidthVD(layer) - PitchRowVD) - (row * PitchRowVD);
-      zCol = col * PitchColVD + 0.5 * (PitchColVD - constants::VD::petal::layer::length);
+      zCol = col * PitchColVD + 0.5 * (PitchColVD - getLengthVD(layer));
     } else if (subDetID == 1 || subDetID == 2) { // ML/OT
       xRow = 0.5 * (constants::moduleMLOT::chip::width - constants::moduleMLOT::chip::passiveEdgeReadOut - PitchRowMLOT) - (row * PitchRowMLOT);
       zCol = col * PitchColMLOT + 0.5 * (PitchColMLOT - constants::moduleMLOT::chip::length);
@@ -230,14 +263,28 @@ class SegmentationChip
   // in cm with respect to the center of the sensitive volume.
   static math_utils::Vector2D<float> curvedToFlat(const int layer, const float xCurved, const float yCurved) noexcept
   {
+    const auto& cad = sCADDimensions[layer];
+    if (isFoldedVD(layer)) {
+      const double phi = std::atan2(static_cast<double>(yCurved), xCurved);
+      if (phi < -cad.halfAngle || phi > cad.halfAngle) {
+        const double angle = std::copysign(cad.halfAngle, phi);
+        const double normal = xCurved * std::cos(angle) + yCurved * std::sin(angle);
+        const double tangent = -xCurved * std::sin(angle) + yCurved * std::cos(angle);
+        const double join = cad.leftWing + (phi > 0. ? 2. * cad.radius * cad.halfAngle : 0.);
+        return {static_cast<float>(join + tangent - cad.width() / 2.), static_cast<float>(cad.radius - normal)};
+      }
+      const double u = cad.leftWing + cad.radius * (phi + cad.halfAngle);
+      return {static_cast<float>(u - cad.width() / 2.), static_cast<float>(cad.radius - std::hypot(static_cast<double>(xCurved), yCurved))};
+    }
     // Align the flat surface with the curved survace of the original chip (and account for metal stack, TODO)
     float dist = std::hypot(xCurved, yCurved);
     float phi = std::atan2(yCurved, xCurved);
 
     // the y position is in the silicon volume however we need the chip volume (silicon+metalstack)
     // this is accounted by a y shift
-    float xFlat = constants::VD::petal::layer::radii[layer] * phi; /// this is equal to the circumference segment covered between y=0 and the phi angle
-    float yFlat = constants::VD::petal::layer::radii[layer] - dist;
+    const double radius = getRadiusVD(layer);
+    float xFlat = radius * phi;
+    float yFlat = radius - dist;
     return math_utils::Vector2D<float>(xFlat, yFlat);
   }
 
@@ -250,11 +297,22 @@ class SegmentationChip
   /// the center of the sensitive volume.
   /// \return math_utils::Vector2D<float>: x and y represent the detector local curved coordinates x and y
   // in cm with respect to the center of the sensitive volume.
-  static constexpr math_utils::Vector2D<float> flatToCurved(int layer, float xFlat, float yFlat) noexcept
+  static math_utils::Vector2D<float> flatToCurved(int layer, float xFlat, float yFlat) noexcept
   {
+    const auto& cad = sCADDimensions[layer];
+    if (isFoldedVD(layer)) {
+      const double u = xFlat + cad.width() / 2.;
+      const double arcEnd = cad.leftWing + 2. * cad.radius * cad.halfAngle;
+      const double angle = std::clamp((u - cad.leftWing) / cad.radius - cad.halfAngle, -cad.halfAngle, cad.halfAngle);
+      const double tangent = u - std::clamp(u, cad.leftWing, arcEnd);
+      const double normal = cad.radius - yFlat;
+      return {static_cast<float>(normal * std::cos(angle) - tangent * std::sin(angle)),
+              static_cast<float>(normal * std::sin(angle) + tangent * std::cos(angle))};
+    }
     // Revert the curvedToFlat transformation
-    float dist = constants::VD::petal::layer::radii[layer] - yFlat;
-    float phi = xFlat / constants::VD::petal::layer::radii[layer];
+    const double radius = getRadiusVD(layer);
+    float dist = radius - yFlat;
+    float phi = xFlat / radius;
     // the y position is in the chip volume however we need the silicon volume
     // this is accounted by a -y shift
     float xCurved = dist * std::cos(phi);
@@ -276,6 +334,17 @@ class SegmentationChip
     LOG(info) << "Pitch rows x cols [um]:\nVD: " << PitchRowVD * 1e4 << "x" << PitchColVD * 1e4
               << "\nML/OT chip: " << PitchRowMLOT * 1e4 << "x" << PitchColMLOT * 1e4;
   }
+
+ private:
+  struct CADDims {
+    double radius;
+    double halfAngle;
+    double length;
+    double leftWing;
+    double rightWing;
+    double width() const { return leftWing + 2. * radius * halfAngle + rightWing; }
+  };
+  static inline std::array<CADDims, constants::VD::petal::nLayers> sCADDimensions{};
 };
 
 } // namespace o2::trk

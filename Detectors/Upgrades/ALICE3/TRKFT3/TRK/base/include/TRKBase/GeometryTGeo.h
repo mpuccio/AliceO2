@@ -55,6 +55,7 @@ class GeometryTGeo : public o2::detectors::DetMatrixCache
   static const char* getTRKChipPattern() { return sChipName.c_str(); }
   static const char* getTRKSensorPattern() { return sSensorName.c_str(); }
   static const char* getTRKDeadzonePattern() { return sDeadzoneName.c_str(); }
+  static constexpr char CADVacuumNode[] = "IRISCADVacuum_1";
   static const char* getTRKMetalStackPattern() { return sMetalStackName.c_str(); }
 
   static const char* getTRKWrapVolPattern() { return sWrapperVolumeName.c_str(); }
@@ -95,6 +96,7 @@ class GeometryTGeo : public o2::detectors::DetMatrixCache
   int getHalfStave(int index) const;
   int getModule(int index) const;
   int getChip(int index) const;
+  int getNumberOfChipsPerVDLayerAndPetal() const { return mNumberOfChipsPerLayerVD.empty() ? 1 : mNumberOfChipsPerLayerVD.front() / mNumberOfPetalsVD; }
 
   void defineMLOTSensors();
   int getBarrelLayer(int) const;
@@ -225,7 +227,7 @@ class GeometryTGeo : public o2::detectors::DetMatrixCache
   std::vector<int> mNumberOfHalfStaves;        ///< Number Of Half staves in each stave of the layer in ML/OT
   std::vector<int> mNumberOfModules;           ///< Number Of Modules per stave (half stave) in ML/OT
   std::vector<int> mNumberOfChips;             ///< number of chips per module in ML/OT
-  std::vector<int> mNumberOfChipsPerLayerVD;   ///< number of chips per layer VD ( =  number of petals)
+  std::vector<int> mNumberOfChipsPerLayerVD;   ///< number of barrel VD chips per layer across all petals
   std::vector<int> mNumberOfChipsPerLayerMLOT; ///< number of chips per layer MLOT
   std::vector<int> mNumbersOfChipPerDiskVD;    ///< numbersOfChipPerDiskVD
   std::vector<int> mNumberOfChipsPerPetalVD;   ///< numbersOfChipPerPetalVD
