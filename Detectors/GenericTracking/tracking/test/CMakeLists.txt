@@ -57,6 +57,7 @@ gtrk_tracking_test(kf-track-fitter testKFTrackFitter.cxx O2::ReconstructionDataF
 gtrk_tracking_test(bethe-heitler testBetheHeitler.cxx)
 gtrk_tracking_test(gsf-track-fitter testGSFTrackFitter.cxx)
 gtrk_tracking_test(hypothesis-refit testHypothesisRefit.cxx O2::ReconstructionDataFormats)
+gtrk_tracking_test(track-time testTrackTime.cxx O2::ReconstructionDataFormats)
 gtrk_tracking_test(passive-scattering testPassiveScattering.cxx)
 gtrk_tracking_test(follow testFollow.cxx)
 gtrk_tracking_test(inactive-layers testInactiveLayers.cxx)

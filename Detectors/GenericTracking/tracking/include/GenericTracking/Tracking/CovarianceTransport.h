@@ -222,8 +222,13 @@ GPUhdi() bool transportFactors(const SolenoidJacobian& jac, const StepNoise& noi
 /// \a T controls the transient derivative arithmetic. The propagated path,
 /// input state and stored Jacobian are Scalar; ExactScalar is retained as a
 /// host-side validation oracle while the device path uses the Scalar default.
+///
+/// With \a pathDerivative, it also gets ds/dx, the derivatives of the signed
+/// path length with respect to the five source parameters: the row a time
+/// carried along the step takes (TrackTime.h). Every other caller passes
+/// nothing and its arithmetic is unchanged.
 template <typename T = Scalar, typename Solve = ExactScalar>
-GPUdi() PropagationStatus jacobianAnalytic(const Propagator& prop, const BoundParameters& reference, const TrackingSurface& from, const TrackingSurface& to, PropagationDirection dir, SolenoidJacobian& jac, BoundParameters* propagatedState = nullptr, PropagationResult* propagatedResult = nullptr)
+GPUdi() PropagationStatus jacobianAnalytic(const Propagator& prop, const BoundParameters& reference, const TrackingSurface& from, const TrackingSurface& to, PropagationDirection dir, SolenoidJacobian& jac, BoundParameters* propagatedState = nullptr, PropagationResult* propagatedResult = nullptr, Scalar* pathDerivative = nullptr)
 {
   using Math = o2::gpu::GPUCommonMath;
 
@@ -309,6 +314,9 @@ GPUdi() PropagationStatus jacobianAnalytic(const Propagator& prop, const BoundPa
     const T udr = dotOf(u1, dr[x]);
     const T vdr = dotOf(v1, dr[x]);
     const T dsdx = -ndr / nD;
+    if (pathDerivative != nullptr) {
+      pathDerivative[x] = static_cast<Scalar>(dsdx);
+    }
 
     jac.loc0[x] = static_cast<Scalar>(udr + uD * dsdx);
     jac.loc1[x] = static_cast<Scalar>(vdr + vD * dsdx);
