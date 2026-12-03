@@ -75,7 +75,13 @@ template <DetectorLayout Det>
     throw std::invalid_argument("--tracking-in-gpu-reco takes no native vertex seeds (--vertices-from-upstream)");
   }
   if (!inGPUReco) {
-    specs.push_back(getTrackerSpec<Det>(context.options().get<bool>("vertices-from-upstream")));
+    const bool withVertices = context.options().get<bool>("vertices-from-upstream");
+    if constexpr (TRKLayout<Det>) {
+      const bool primaryVertexing = context.options().hasOption("primary-vertexing") && context.options().get<bool>("primary-vertexing");
+      specs.push_back(getTrackerSpec<Det>(withVertices, primaryVertexing));
+    } else {
+      specs.push_back(getTrackerSpec<Det>(withVertices));
+    }
   }
   return specs;
 }

@@ -32,10 +32,12 @@
 #include "GenericTracking/Workflow/FrameSelection.h"
 #include "GenericTracking/Workflow/GPURecoTracking.h"
 #include "GenericTracking/Workflow/GridConfig.h"
+#include "GenericTracking/Workflow/PrimaryVertexing.h"
 #include "GenericTracking/Workflow/RecoParam.h"
 #include "GenericTracking/Workflow/TrackerSpec.h"
 #include "GenericTracking/Workflow/TrackingInterface.h"
 
+#include "CommonConstants/LHCConstants.h"
 #include "Framework/ConcreteDataMatcher.h"
 #include "Framework/ConfigParamRegistry.h"
 #include "Framework/DataProcessorSpec.h"
@@ -49,8 +51,10 @@
 #include "Framework/TypeTraits.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -92,11 +96,33 @@ template <DetectorLayout Det>
 /// tracks, the products. The tracking device's run, and the GPU
 /// reconstruction's (GPURecoTracking.h).
 template <DetectorLayout Det, class RunConditions>
-void trackTimeframe(o2::framework::ProcessingContext& pc, TrackingInterface<Det>& interface, RunConditions& conditions, bool withVertices)
+void trackTimeframe(o2::framework::ProcessingContext& pc, TrackingInterface<Det>& interface, RunConditions& conditions, bool withVertices,
+                    bool primaryVertexing = false)
 {
+  // With the TOF's layers the primary vertices take the tracks' fine times.
+  constexpr bool kFineTime = std::same_as<Det, detectors::TRKFT3TOF>;
   conditions.checkUpdates(pc);
   const auto orbit = pc.services().get<o2::framework::TimingInfo>().firstTForbit;
   auto [tracks, trackOffsets, trackReferences, vertices, contributors, selectedROFs] = makeTrackerProducts<Det>(pc);
+  const auto [primaryVertices, primaryVertexIndices] = [&] {
+    if constexpr (TRKLayout<Det>) {
+      using o2::framework::Output;
+      static_assert(o2::framework::is_messageable<PrimaryVertex>::value);
+      auto* primary = primaryVertexing ? &pc.outputs().make<std::vector<PrimaryVertex>>(Output{gDataOrigin, description<Det>(kPrimaryVertices), 0}) : nullptr;
+      auto* indices = primaryVertexing ? &pc.outputs().make<std::vector<std::uint32_t>>(Output{gDataOrigin, description<Det>(kPrimaryVertexIndices), 0}) : nullptr;
+      return std::pair{primary, indices};
+    } else {
+      return std::pair{nullptr, nullptr};
+    }
+  }();
+  [[maybe_unused]] auto* vertexTimes = [&] {
+    if constexpr (kFineTime) {
+      static_assert(o2::framework::is_messageable<PrimaryVertexTime>::value);
+      return primaryVertexing ? &pc.outputs().make<std::vector<PrimaryVertexTime>>(o2::framework::Output{gDataOrigin, description<Det>(kPrimaryVertexTimes), 0}) : nullptr;
+    } else {
+      return static_cast<void*>(nullptr);
+    }
+  }();
   // The vertex cut's measurements and the tracking's seeds, alive until the
   // device work on them is synchronised on every way out.
   std::optional<SelectedMeasurements> afterVertices;
@@ -159,6 +185,40 @@ void trackTimeframe(o2::framework::ProcessingContext& pc, TrackingInterface<Det>
   vertices.assign(foundVertices.begin(), foundVertices.end());
   contributors.assign(foundContributors.begin(), foundContributors.end());
   tracked.result.store->flatten(tracks, trackOffsets, trackReferences);
+  if constexpr (TRKLayout<Det>) {
+    if (primaryVertexing) {
+      std::vector<PrimaryVertex> fitted;
+      std::vector<std::uint32_t> indices;
+      const auto flat = std::span<const TrackRecord<Det>>{tracks.data(), tracks.size()};
+      const auto threads = std::max(recoParam<Det>().threads, 0);
+      const auto projecting = std::chrono::steady_clock::now();
+      const auto beam = primaryVertexBeam(interface);
+      auto perigees = projectPrimaryVertexTracks<Det>(flat, trackOffsets, trackReferences, frame, interface, beam, threads);
+      const auto projected = std::chrono::steady_clock::now() - projecting;
+      std::vector<PrimaryVertexTrackTime> trackTimes;
+      if constexpr (kFineTime) {
+        const auto started = std::chrono::steady_clock::now();
+        trackTimes = primaryVertexTrackTimes<Det>(interface, frame, flat, trackOffsets, trackReferences, usablePrimaryVertexTracks(perigees, beam), conditions.tofTimeResolutionNS(), threads);
+        LOGP(info, "{}: the timeframe at orbit {}: {:.3f} s per-track primary vertex timing", Det::name, orbit,
+             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+      }
+      const auto start = std::chrono::steady_clock::now();
+      std::vector<PrimaryVertexTime> times;
+      PrimaryVertexFitReport report;
+      findPrimaryVertices(std::move(perigees), beam, threads, fitted, indices, times, {.trackTimes = trackTimes}, &report);
+      primaryVertices->assign(fitted.begin(), fitted.end());
+      primaryVertexIndices->assign(indices.begin(), indices.end());
+      const auto assigned = std::count_if(primaryVertexIndices->begin(), primaryVertexIndices->end(), [](auto index) { return index != kNoPrimaryVertex; });
+      LOGP(info, "{}: the timeframe at orbit {}: {} primary vertices, {}/{} assigned tracks, {:.3f} s primary vertexing", Det::name, orbit, primaryVertices->size(), assigned, tracks.size(),
+           std::chrono::duration<double>(std::chrono::steady_clock::now() - start + projected).count());
+      if constexpr (kFineTime) {
+        vertexTimes->assign(times.begin(), times.end());
+        const auto timed = std::count_if(vertexTimes->begin(), vertexTimes->end(), [](const auto& time) { return time.valid(); });
+        LOGP(info, "{}: the timeframe at orbit {}: {} fine-time candidate splits, {} tracks reassigned with time, {}/{} primary vertices with t0",
+             Det::name, orbit, report.timeSplits, report.timeReassignments, timed, vertexTimes->size());
+      }
+    }
+  }
   if (!originalRows.empty()) {
     for (auto& reference : trackReferences) {
       if (reference.source == kOwnRows) {
@@ -194,8 +254,9 @@ class TrackerTask : public o2::framework::Task
  public:
   using RunConditions = Conditions<Det, true>;
 
-  TrackerTask(bool withVertices, std::shared_ptr<RunConditions> conditions)
+  TrackerTask(bool withVertices, bool primaryVertexing, std::shared_ptr<RunConditions> conditions)
     : mWithVertices(withVertices),
+      mPrimaryVertexing(primaryVertexing),
       mInterface(withVertices),
       mConditions(std::move(conditions))
   {
@@ -217,30 +278,53 @@ class TrackerTask : public o2::framework::Task
 
   void finaliseCCDB(o2::framework::ConcreteDataMatcher& matcher, void* obj) final { mConditions->finaliseCCDB(matcher, obj); }
 
-  void run(o2::framework::ProcessingContext& pc) final { trackTimeframe<Det>(pc, mInterface, *mConditions, mWithVertices); }
+  void run(o2::framework::ProcessingContext& pc) final { trackTimeframe<Det>(pc, mInterface, *mConditions, mWithVertices, mPrimaryVertexing); }
 
   void endOfStream(o2::framework::EndOfStreamContext& /*ec*/) final { reportDropped<Det>(mInterface); }
 
  private:
   bool mWithVertices = false;
+  bool mPrimaryVertexing = false;
   TrackingInterface<Det> mInterface;
   std::shared_ptr<RunConditions> mConditions; ///< the run's field, geometry, MeanVertex and material LUT (Conditions.h)
 };
 
 template <DetectorLayout Det>
-o2::framework::DataProcessorSpec getTrackerSpec(bool withVertices)
+o2::framework::DataProcessorSpec makeTrackerSpec(bool withVertices, bool primaryVertexing)
 {
   using namespace o2::framework;
   auto inputs = measurementInputs<Det>(withVertices);
   FrameSelectionOf<Det>::type::addMaskInputs(inputs);
   auto conditions = std::make_shared<Conditions<Det, true>>(inputs);
+  auto outputs = trackerOutputs<Det>();
+  if constexpr (TRKLayout<Det>) {
+    if (primaryVertexing) {
+      outputs.emplace_back(gDataOrigin, description<Det>(kPrimaryVertices), 0, Lifetime::Timeframe);
+      outputs.emplace_back(gDataOrigin, description<Det>(kPrimaryVertexIndices), 0, Lifetime::Timeframe);
+      if constexpr (std::same_as<Det, detectors::TRKFT3TOF>) {
+        outputs.emplace_back(gDataOrigin, description<Det>(kPrimaryVertexTimes), 0, Lifetime::Timeframe);
+      }
+    }
+  }
   return DataProcessorSpec{
     .name = deviceName<Det>("tracker"),
     .inputs = inputs,
-    .outputs = trackerOutputs<Det>(),
-    .algorithm = AlgorithmSpec{adaptFromTask<TrackerTask<Det>>(withVertices, conditions)},
+    .outputs = std::move(outputs),
+    .algorithm = AlgorithmSpec{adaptFromTask<TrackerTask<Det>>(withVertices, primaryVertexing, conditions)},
     .options = Options{{"gtrk-gpu-backend", VariantType::String, "", {"the GPU backend to track on, cuda or hip; the host if empty"}}, {"gtrk-gpu-device", VariantType::Int, 0, {"the GPU backend's device index"}}, {"gtrk-gpu-arena-mb", VariantType::Int, 0, {"the device tracker's arena in O2's GPU pool [MB]; 0: the whole device"}}},
   };
+}
+
+template <DetectorLayout Det>
+o2::framework::DataProcessorSpec getTrackerSpec(bool withVertices)
+{
+  return makeTrackerSpec<Det>(withVertices, false);
+}
+
+template <TRKLayout Det>
+o2::framework::DataProcessorSpec getTrackerSpec(bool withVertices, bool primaryVertexing)
+{
+  return makeTrackerSpec<Det>(withVertices, primaryVertexing);
 }
 
 /// \a Det's tracking inside the GPU reconstruction (GPURecoTracking.h): the

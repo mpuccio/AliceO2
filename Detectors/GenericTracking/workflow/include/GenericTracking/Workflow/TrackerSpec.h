@@ -14,7 +14,8 @@
 ///        tracks and the own vertexer's vertices out, in GenericTracking's
 ///        own formats (DataSpecs.h's kTracks, kTrackOffsets,
 ///        kTrackReferences, kVertexSeeds, kVertexContributors). One device per detector, its own
-///        instantiation.
+///        instantiation. With TRK primary vertexing, kPrimaryVertices and
+///        kPrimaryVertexIndices are additional products.
 
 #ifndef GTRK_WORKFLOW_TRACKERSPEC_H_
 #define GTRK_WORKFLOW_TRACKERSPEC_H_
@@ -24,7 +25,14 @@
 
 #include "Framework/DataProcessorSpec.h"
 
+#include <concepts>
 #include <memory>
+
+namespace o2::gtrk::detectors
+{
+struct TRKFT3;
+struct TRKFT3TOF;
+} // namespace o2::gtrk::detectors
 
 namespace o2::gtrk::workflow
 {
@@ -43,6 +51,14 @@ using TrackReferenceRecord = typename TrackStore<Det>::ReferenceRecord;
 /// an input.
 template <DetectorLayout Det>
 o2::framework::DataProcessorSpec getTrackerSpec(bool withVertices);
+
+template <class Det>
+concept TRKLayout = DetectorLayout<Det> && (std::same_as<Det, detectors::TRKFT3> || std::same_as<Det, detectors::TRKFT3TOF>);
+
+/// The ALICE 3 tracker with optional post-tracking primary vertex products;
+/// with the TOF's layers (TRKFT3TOF) their time estimates too.
+template <TRKLayout Det>
+o2::framework::DataProcessorSpec getTrackerSpec(bool withVertices, bool primaryVertexing);
 
 class GPURecoTracking;
 

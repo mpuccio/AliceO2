@@ -21,5 +21,6 @@ namespace o2::gtrk
 {
 
 template o2::framework::DataProcessorSpec workflow::getTrackerSpec<detectors::TRKFT3>(bool withVertices);
+template o2::framework::DataProcessorSpec workflow::getTrackerSpec<detectors::TRKFT3>(bool withVertices, bool primaryVertexing);
 
 } // namespace o2::gtrk

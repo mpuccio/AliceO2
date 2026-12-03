@@ -111,6 +111,18 @@ inline constexpr std::string_view kVertexSeeds{"VTX"};
 /// Each of those vertices' contributors, a std::uint32_t per vertex.
 inline constexpr std::string_view kVertexContributors{"VTXCONTR"};
 
+/// Final primary vertices fitted from the tracks, a flat array of
+/// gtrk::PrimaryVertex ordered by time and z (TRK only, --primary-vertexing).
+inline constexpr std::string_view kPrimaryVertices{"PV"};
+
+/// One uint32_t per kTracks record: its index in kPrimaryVertices, or
+/// gtrk::kNoPrimaryVertex (TRK only, --primary-vertexing).
+inline constexpr std::string_view kPrimaryVertexIndices{"PVINDEX"};
+
+/// One gtrk::PrimaryVertexTime per kPrimaryVertices record (ALICE 3 native
+/// TOF only, --primary-vertexing). Times are in ps from the timeframe start.
+inline constexpr std::string_view kPrimaryVertexTimes{"PVTIME"};
+
 /// The ITS's frame mask from the converter's selection (ITSROFSelection.h):
 /// part 0 each layer's frame count, a std::uint32_t per layer; part 1 a
 /// std::uint8_t per frame, layer by layer; every frame enabled without a

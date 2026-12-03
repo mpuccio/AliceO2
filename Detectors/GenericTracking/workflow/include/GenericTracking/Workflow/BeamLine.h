@@ -28,6 +28,7 @@
 
 #include "GenericTracking/Tracking/SearchWindow.h"
 
+#include "CommonConstants/PhysicsConstants.h"
 #include "DataFormatsCalibration/MeanVertexObject.h"
 
 #include <algorithm>
@@ -72,6 +73,13 @@ struct BeamLine {
 }
 
 [[nodiscard]] inline std::string describe(const BeamLine& beam) { return std::format("({:.4f}, {:.4f}, {:.4f}) cm, widths ({:.4f}, {:.4f}, {:.3f}) cm", beam.x, beam.y, beam.z, beam.sigmaX, beam.sigmaY, beam.sigmaZ); }
+
+/// The spread of the collision times about their nominal bunch crossing
+/// [ps]: the luminous length over c, for beams that collide head on.
+[[nodiscard]] inline double collisionTimeSigmaPS(const BeamLine& beam)
+{
+  return beam.sigmaZ / static_cast<double>(o2::constants::physics::LightSpeedCm2PS);
+}
 
 } // namespace o2::gtrk::workflow
 

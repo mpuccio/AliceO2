@@ -14,6 +14,7 @@
 # host only; TBB stays private behind Parallel.h.
 o2_add_library(GTrkTracking
                SOURCES src/Parallel.cxx
+                       src/PrimaryVertex.cxx
                        src/Profile.cxx
                        src/WorkCounters.cxx
                        src/GPU/DeviceArena.cxx

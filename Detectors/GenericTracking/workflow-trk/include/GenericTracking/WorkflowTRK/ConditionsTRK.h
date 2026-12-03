@@ -43,6 +43,7 @@
 #include "Framework/InputSpec.h"
 #include "Framework/ProcessingContext.h"
 #include "Headers/DataHeader.h"
+#include "IOTOFSimulation/DPLDigitizerParam.h"
 #include "TRKBase/AlmiraParam.h"
 #include "TRKReconstruction/TopologyDictionary.h"
 
@@ -216,6 +217,10 @@ class Conditions<detectors::TRKFT3TOF, WithMaterial>
 
   /// TRKFT3's on its layers, a bunch crossing on the TOF's (TRKTOF.h).
   [[nodiscard]] std::vector<FrameTiming> frameTiming() const { return alice::trktofFrameTiming(mTrk.frameTiming()); }
+
+  /// A TOF hit's time resolution [ns], the IOTOF digitizer's, as its
+  /// clusterer reads it.
+  [[nodiscard]] static Scalar tofTimeResolutionNS() { return o2::iotof::DPLDigitizerParam::Instance().timeResolution; }
 
   /// TRKFT3's on its layers, 0 on the TOF's (TRKTOF.h).
   [[nodiscard]] std::vector<double> measurementDepthsCM() const { return alice::trktofMeasurementDepthsCM(mTrk.measurementDepthsCM()); }

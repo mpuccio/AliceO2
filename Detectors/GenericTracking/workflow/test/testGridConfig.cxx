@@ -10,7 +10,8 @@
 // or submit itself to any jurisdiction.
 
 /// \file testGridConfig.cxx
-/// \brief The grid's time blocks from the layers' readout frames.
+/// \brief The grid's time blocks from the layers' readout frames, and the
+/// spread of the collision times from the beam line.
 
 #define BOOST_TEST_DYN_LINK
 #define BOOST_TEST_MODULE Test GTRK grid configuration
@@ -23,10 +24,12 @@
 #include "ToyBarrel3.h"
 
 #include "CommonConstants/LHCConstants.h"
+#include "CommonConstants/PhysicsConstants.h"
 
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -90,6 +93,14 @@ BOOST_AUTO_TEST_CASE(OneLengthKeepsItsBlocks)
     }
   }
   BOOST_TEST(geometry.blockStart(1) == params.blockOrigin + params.blockWidth);
+}
+
+constexpr double kCmPerPS = o2::constants::physics::LightSpeedCm2PS;
+
+BOOST_AUTO_TEST_CASE(HeadOnSpreadIsTheLuminousLength)
+{
+  const BeamLine beam{.sigmaX = 0.002, .sigmaY = 0.003, .sigmaZ = 6.};
+  BOOST_CHECK_CLOSE(collisionTimeSigmaPS(beam), 6. / kCmPerPS, 1.e-9);
 }
 
 } // namespace o2::gtrk::workflow

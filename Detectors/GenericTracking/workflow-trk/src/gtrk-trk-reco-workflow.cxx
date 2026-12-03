@@ -23,6 +23,11 @@
 /// `--clusters-from-upstream`), found, owned and fitted by the tracking as
 /// the TRK's, the material LUT `TRK/Param/MatLUTTOF`. The products are the
 /// same: GTRK/TRKTRACKS, whose cluster references then hold TOF rows.
+/// With `--primary-vertexing`, the tracker also publishes GTRK/TRKPV and
+/// GTRK/TRKPVINDEX from the final track fits and time boxes. With
+/// `--detector trktof` the tracks' fine TOF times also split candidates
+/// within a nominal crossing, and GTRK/TRKPVTIME holds one time estimate per
+/// primary vertex.
 /// No adaptor: ALICE 3 has no O2 track format yet.
 
 #include "GenericTracking/Workflow/RecoWorkflow.h"
@@ -42,6 +47,7 @@ void customize(std::vector<o2::framework::ConfigParamSpec>& workflowOptions)
 {
   o2::gtrk::workflow::addRecoOptions(workflowOptions);
   workflowOptions.push_back(ConfigParamSpec{"detector", VariantType::String, "trk", {"trk or trktof: the TRKFT3 layout, or TRKFT3TOF with the IOTOF's layers"}});
+  workflowOptions.push_back(ConfigParamSpec{"primary-vertexing", VariantType::Bool, false, {"fit primary vertices from the final TRK tracks and their time boxes"}});
 }
 
 #include "GenericTracking/Detectors/TRKFT3.h"

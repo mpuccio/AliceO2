@@ -1710,7 +1710,7 @@ class DecayVertexFitter
   double mChi2 = 0.;
   std::int32_t mNdf = 0;
   vertex_fit_detail::MinimiserState mMinimiser; ///< across the model's evaluations
-  Space mSpace; ///< the workspace (`bind`)
+  Space mSpace;                                 ///< the workspace (`bind`)
 };
 
 /// A `DecayVertexFitter`'s fit of one decay from `decayFitStart`'s start, in
