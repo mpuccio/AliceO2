@@ -77,6 +77,16 @@ layout. The optional sixth argument is the matching `o2sim_Kine.root`.
 It restricts the four panels to primary tracks. The macro reads the first
 digit time frame.
 
+The macro also saves `trkdigits_hits_and_digits_xy.pdf` and
+`trkdigits_hits_and_digits_xy.png`, with the canvas `trkXYReadout`
+in `CheckDigits.root`. The single x–y view overlays all recorded
+barrel hits, digit centres and the active L4 sensor geometry.
+When the hit file's directory
+contains `o2sim_configuration.ini`, the macro draws the transport
+radius where it lies inside the plot. A 9 cm transport radius
+clips L4 in the segmented layout. The L4 coverage replay uses
+`SimCutParams.maxRTracking=11` and digits from that same replay.
+
 ## Custom Geometry Configuration
 
 The geometry of the ML and OT layers can be overridden by providing a custom plain-text configuration file via `TRKBase.configFile=filename.txt`. The parser interprets the file differently depending on the active `TRKBase.layoutMLOT` setting (`kCylindrical`, or `kSegmented`/`kSimplifiedRealistic` which share the same syntax).

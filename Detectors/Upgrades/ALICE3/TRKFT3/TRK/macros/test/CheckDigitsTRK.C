@@ -39,8 +39,17 @@
 #endif
 
 #include <TH1D.h>
+#include <TEllipse.h>
+#include <TGeoBBox.h>
+#include <TGeoManager.h>
+#include <TGeoMatrix.h>
+#include <TGeoTube.h>
+#include <TGeoVolume.h>
+#include <TGraph.h>
 #include <TLegend.h>
 #include <TMCProcess.h>
+#include <TMath.h>
+#include <TPolyLine.h>
 #include <TTreeReader.h>
 #include <TTreeReaderValue.h>
 #include "SimulationDataFormat/MCTrack.h"
@@ -48,8 +57,12 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <memory>
+#include <set>
+#include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 
 namespace
@@ -133,6 +146,141 @@ void drawZPanel(const std::vector<ZSeries>& series, const char* title, double mi
     auto* drawn = curves[i]->DrawCopy(i == 0 ? "HIST" : "HIST SAME");
     legend->AddEntry(drawn, series[i].label, "l");
   }
+  legend->Draw();
+}
+
+using XYPoint = std::array<double, 2>;
+using XYOutline = std::vector<XYPoint>;
+constexpr int fifthLayer = 4; // L0-L2 are VD, L3-L4 are the first two middle layers.
+
+double readTrackingRadius(const std::string& hitFile)
+{
+  std::ifstream config(std::filesystem::path(hitFile).parent_path() / "o2sim_configuration.ini");
+  constexpr std::string_view key = "maxRTracking=";
+  bool simCuts = false;
+  for (std::string line; std::getline(config, line);) {
+    if (line.starts_with('[')) {
+      simCuts = line == "[SimCutParams]";
+    } else if (simCuts && line.starts_with(key)) {
+      double radius = 0.;
+      std::istringstream(line.substr(key.size())) >> radius;
+      return 10. * radius; // cm to mm
+    }
+  }
+  return 0.;
+}
+
+std::vector<XYOutline> getFifthLayerOutline(const o2::trk::GeometryTGeo& geometry)
+{
+  std::set<std::array<double, 4>> planar;
+  std::vector<XYOutline> outlines;
+  for (int chip = 0; chip < geometry.getNumberOfChips(); ++chip) {
+    if (geometry.getLayerTRK(chip) != fifthLayer || !gGeoManager->cd(geometry.getMatrixPath(chip))) {
+      continue;
+    }
+    const auto* shape = gGeoManager->GetCurrentVolume()->GetShape();
+    const auto* matrix = gGeoManager->GetCurrentMatrix();
+    auto xy = [matrix](const std::array<double, 3>& local) -> XYPoint {
+      double global[3]{};
+      matrix->LocalToMaster(local.data(), global);
+      return {10. * global[0], 10. * global[1]};
+    };
+    if (shape->IsA() == TGeoBBox::Class()) {
+      const auto* box = static_cast<const TGeoBBox*>(shape);
+      const auto* origin = box->GetOrigin();
+      const auto a = xy({origin[0] - box->GetDX(), origin[1], origin[2]});
+      const auto b = xy({origin[0] + box->GetDX(), origin[1], origin[2]});
+      planar.insert({a[0], a[1], b[0], b[1]});
+    } else if (shape->IsA() == TGeoTube::Class()) {
+      const auto* tube = static_cast<const TGeoTube*>(shape);
+      const double radius = 0.5 * (tube->GetRmin() + tube->GetRmax());
+      auto& circle = outlines.emplace_back();
+      for (int i = 0; i <= 360; ++i) {
+        const double phi = i * TMath::DegToRad();
+        circle.push_back(xy({radius * std::cos(phi), radius * std::sin(phi), 0.}));
+      }
+    }
+  }
+  for (const auto& segment : planar) {
+    outlines.push_back({{segment[0], segment[1]}, {segment[2], segment[3]}});
+  }
+  return outlines;
+}
+
+void drawXYPanel(const std::vector<XYPoint>& hits, const std::vector<XYPoint>& digits,
+                 const std::vector<XYOutline>& outlines, double trackingRadius, const char* title)
+{
+  double limit = 1.;
+  auto include = [&limit](const auto& points) {
+    for (const auto& [x, y] : points) {
+      limit = std::max({limit, std::abs(x), std::abs(y)});
+    }
+  };
+  include(hits);
+  include(digits);
+  for (const auto& outline : outlines) {
+    include(outline);
+  }
+  limit = std::ceil(1.06 * limit);
+  gPad->SetLeftMargin(0.13);
+  gPad->SetRightMargin(0.10);
+  gPad->SetBottomMargin(0.22);
+  gPad->SetTopMargin(0.08);
+  gPad->SetTicks(1, 1);
+  auto* frame = gPad->DrawFrame(-limit, -limit, limit, limit, Form("%s;x (mm);y (mm)", title));
+  frame->GetXaxis()->CenterTitle();
+  frame->GetYaxis()->CenterTitle();
+  auto* legend = new TLegend(0.12, 0.02, 0.94, 0.12);
+  legend->SetBorderSize(0);
+  legend->SetNColumns(2);
+  legend->SetBit(TObject::kCanDelete);
+  if (trackingRadius > 0. && trackingRadius <= limit) {
+    auto* boundary = new TEllipse(0., 0., trackingRadius, trackingRadius);
+    boundary->SetFillStyle(0);
+    boundary->SetLineStyle(2);
+    boundary->SetLineColor(kGray + 2);
+    boundary->SetBit(TObject::kCanDelete);
+    boundary->Draw();
+    legend->AddEntry(boundary, Form("Transport limit (%.1f mm)", trackingRadius), "l");
+  }
+  bool firstOutline = true;
+  for (const auto& points : outlines) {
+    auto* outline = new TPolyLine(points.size());
+    for (size_t i = 0; i < points.size(); ++i) {
+      outline->SetPoint(i, points[i][0], points[i][1]);
+    }
+    outline->SetLineColor(kGray + 1);
+    outline->SetLineWidth(2);
+    outline->SetBit(TObject::kCanDelete);
+    outline->Draw();
+    if (firstOutline) {
+      legend->AddEntry(outline, "L4 active geometry", "l");
+      firstOutline = false;
+    }
+  }
+  auto drawPoints = [legend, limit](const auto& points, int colour, int style, const char* label) {
+    if (points.empty()) {
+      legend->AddEntry(static_cast<TObject*>(nullptr), Form("%s (0)", label), "");
+      return;
+    }
+    auto* graph = new TGraph;
+    graph->SetName(label);
+    graph->SetBit(TObject::kCanDelete);
+    graph->SetMarkerColor(colour);
+    graph->SetMarkerStyle(style);
+    graph->SetMarkerSize(0.35);
+    std::set<std::pair<long, long>> cells;
+    const double scale = 700. / limit;
+    for (const auto& [x, y] : points) {
+      if (cells.emplace(std::lround(x * scale), std::lround(y * scale)).second) {
+        graph->SetPoint(graph->GetN(), x, y);
+      }
+    }
+    graph->Draw("P SAME");
+    legend->AddEntry(graph, Form("%s (%zu)", label, points.size()), "p");
+  };
+  drawPoints(digits, kOrange + 7, 24, "Digit centres");
+  drawPoints(hits, kAzure + 2, 7, "Geant4 hits");
   legend->Draw();
 }
 } // namespace
@@ -281,6 +429,7 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
   std::vector<std::vector<o2::trkft3::Hit>*> hitArray(nevH, nullptr);
   std::vector<std::unordered_map<uint64_t, int>> mc2hitVec(nevH);
   std::vector<std::unordered_map<uint64_t, VDZCrossing>> vdZCrossings(nevH);
+  std::vector<XYPoint> barrelHitsXY, barrelDigitsXY;
   std::unique_ptr<TFile> kineInput;
   TTree* kineTree = nullptr;
   std::vector<o2::MCTrack> kineTracks;
@@ -347,6 +496,9 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
       const int chip = hit.GetDetectorID(), track = hit.GetTrackID();
       const uint64_t key = (uint64_t(track) << 32) + chip;
       mc2hit.emplace(key, ih);
+      if (chip < nChips && isBarrel(chip)) {
+        barrelHitsXY.push_back({5. * (hit.GetStartX() + hit.GetX()), 5. * (hit.GetStartY() + hit.GetY())});
+      }
       if (chip >= nChips || gman->getSubDetID(chip) != 0 || gman->getDisk(chip) >= 0 ||
           (kineTree && (track < 0 || static_cast<size_t>(track) >= tracks->size() || !(*tracks)[track].isPrimary()))) {
         continue;
@@ -414,6 +566,8 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
         o2::math_utils::Point3D<float> locDF(-1, -1, -1); // local Digit flat
 
         Int_t chipID = (*digArr[iLayer])[iDigit].getChipIndex();
+        const auto gloD = gman->getMatrixL2G(chipID)(locD); // convert to global
+        barrelDigitsXY.push_back({10. * gloD.X(), 10. * gloD.Y()});
         const auto contributors = labels.getLabels(iDigit);
         if (contributors.empty()) {
           continue;
@@ -425,8 +579,6 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
         if (!lab.isValid() || lab.getEventID() >= nevH) {
           continue;
         }
-
-        const auto gloD = gman->getMatrixL2G(chipID)(locD); // convert to global
 
         std::unordered_map<uint64_t, int>* mc2hit = &mc2hitVec[lab.getEventID()];
 
@@ -530,6 +682,20 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
     } // end loop on ROFRecords
 
   } // end loop on layers
+
+  const auto fifthLayerOutline = getFifthLayerOutline(*gman);
+  const double trackingRadius = readTrackingRadius(hitfile);
+  auto* xyReadout = new TCanvas("trkXYReadout", "TRK transverse readout", 820, 900);
+  xyReadout->cd();
+  drawXYPanel(barrelHitsXY, barrelDigitsXY, fifthLayerOutline, trackingRadius, "Recorded TRK barrel hits and digits");
+  xyReadout->SaveAs("trkdigits_hits_and_digits_xy.pdf");
+  xyReadout->SaveAs("trkdigits_hits_and_digits_xy.png");
+  {
+    TDirectory::TContext output(f);
+    xyReadout->Write();
+  }
+  Info("CheckDigitsTRK", "Barrel x-y: %zu hits, %zu digits, %zu L4 sensor outlines",
+       barrelHitsXY.size(), barrelDigitsXY.size(), fifthLayerOutline.size());
 
   // digit maps in the xy and yz planes
   auto canvXY = new TCanvas("canvXY", "", 1600, 2400);
