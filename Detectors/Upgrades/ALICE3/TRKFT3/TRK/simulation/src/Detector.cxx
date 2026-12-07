@@ -41,11 +41,16 @@ namespace trk
 
 namespace
 {
-void installIRISCAD(const std::string& filename, TGeoVolume& trk, TGeoVolume& barrel)
+void checkIRISCADBeamPipe(const TGeoVolume& barrel)
 {
   if (barrel.GetNode("A3IP_1")) {
     LOGP(fatal, "The IRIS CAD volume supplies the beam pipe. Skip the A3IP module");
   }
+}
+
+void installIRISCAD(const std::string& filename, TGeoVolume& trk, TGeoVolume& barrel, const TGeoMatrix& trkToBarrel)
+{
+  checkIRISCADBeamPipe(barrel);
   const auto path = o2::utils::expandShellVarsInFileName(filename);
   auto* fixture = TGeoVolume::Import(path.c_str(), "IRIS");
   if (!fixture || !fixture->IsAssembly()) {
@@ -61,8 +66,10 @@ void installIRISCAD(const std::string& filename, TGeoVolume& trk, TGeoVolume& ba
   o2::cad::remapCADMedia(fixture, "IRISCAD");
   trk.AddNode(vacuum->GetVolume(), 1, new TGeoHMatrix(*vacuum->GetMatrix()));
   trk.AddNode(outside->GetVolume(), 1, new TGeoHMatrix(*outside->GetMatrix()));
-  auto* airToBarrel = new TGeoHMatrix(TGeoTranslation(0., 30., 0.));
+  auto* airToBarrel = new TGeoHMatrix(trkToBarrel);
   airToBarrel->Multiply(extension->GetMatrix());
+  // The CAD exterior stays under TRK, so its air envelope must extend the common mother.
+  // This adds another union to the shared barrel shape.
   barrel.SetShape(new TGeoCompositeShape("IRISBarrelWithAirExtension",
                                          new TGeoUnion(barrel.GetShape(), extension->GetVolume()->GetShape(), nullptr, airToBarrel)));
 
@@ -84,6 +91,8 @@ void installIRISCAD(const std::string& filename, TGeoVolume& trk, TGeoVolume& ba
           LOGP(fatal, "Missing IRIS CAD sensor {}", name);
         }
         sensor->SetMedium(silicon);
+        // Split chips are physical silicon bodies. The unsplit chip is an assembly
+        // inside the original CAD layer, whose material is preserved by the remap.
         if (halves == 2) {
           const auto chipName = fmt::format("{}_{}{}{}", layerName, GeometryTGeo::getTRKChipPattern(), layer, tag);
           auto* chip = gGeoManager->GetVolume(chipName.c_str());
@@ -491,7 +500,7 @@ void Detector::createGeometry()
   }
   new TGeoVolumeAssembly(GeometryTGeo::getTRKVolPattern());
   TGeoVolume* vTRK = geoManager->GetVolume(GeometryTGeo::getTRKVolPattern());
-  vALIC->AddNode(vTRK, 2, new TGeoTranslation(0, 30., 0));
+  const auto* trkNode = vALIC->AddNode(vTRK, 2, new TGeoTranslation(0, 30., 0));
 
   char vstrng[100] = "TRKVol";
   vTRK->SetTitle(vstrng);
@@ -514,7 +523,7 @@ void Detector::createGeometry()
     if (trkPars.irisOpenFraction > 0.f) {
       LOG(fatal) << "TRKBase.irisOpenFraction applies to procedural IRIS petals. The CAD fixture supplies its own petal positions";
     }
-    installIRISCAD(trkPars.irisCADFile, *vTRK, *vALIC);
+    installIRISCAD(trkPars.irisCADFile, *vTRK, *vALIC, *trkNode->GetMatrix());
   } else {
     if (trkPars.irisOpenFraction > 0.f && (trkPars.layoutVD == kIRISFullCyl || trkPars.layoutVD == kIRISFullCyl3InclinedWalls)) {
       LOG(fatal) << "TRKBase.irisOpenFraction > 0 (open IRIS) is only available for the petal layouts (kIRIS4, kIRIS5, kIRIS4a), not for layout " << static_cast<int>(trkPars.layoutVD);
@@ -576,6 +585,10 @@ void Detector::createGeometry()
 void Detector::InitializeO2Detector()
 {
   LOG(info) << "Initialize TRK O2Detector";
+  if (!TRKBaseParam::Instance().irisCADFile.empty()) {
+    // Geometry construction is complete, including modules built after TRK.
+    checkIRISCADBeamPipe(*gGeoManager->GetVolume("barrel"));
+  }
   mGeometryTGeo = GeometryTGeo::Instance();
   defineSensitiveVolumes();
 

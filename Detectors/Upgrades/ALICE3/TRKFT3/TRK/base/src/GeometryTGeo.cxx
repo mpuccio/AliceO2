@@ -18,6 +18,7 @@
 #include "TRKBase/Specs.h"
 #include <TMath.h>
 
+#include <cmath>
 #include <limits>
 
 using Segmentation = o2::trk::SegmentationChip;
@@ -48,35 +49,62 @@ struct CADReadoutDimensions {
 
 CADReadoutDimensions getCADReadoutDimensions(const TGeoShape* shape, const TString& path)
 {
-  auto* arc = dynamic_cast<const TGeoTubeSeg*>(shape);
-  double leftWing = 0., rightWing = 0.;
+  const auto* arc = dynamic_cast<const TGeoTubeSeg*>(shape);
+  const TGeoUnion* outer = nullptr;
+  const TGeoUnion* inner = nullptr;
   if (auto* folded = dynamic_cast<const TGeoCompositeShape*>(shape)) {
     // Folded layout: union(union(arc, left tangent box), right tangent box).
-    const auto* outer = dynamic_cast<const TGeoUnion*>(folded->GetBoolNode());
+    outer = dynamic_cast<const TGeoUnion*>(folded->GetBoolNode());
     const auto* first = outer ? dynamic_cast<const TGeoCompositeShape*>(outer->GetLeftShape()) : nullptr;
-    const auto* inner = first ? dynamic_cast<const TGeoUnion*>(first->GetBoolNode()) : nullptr;
-    if (!inner) {
+    inner = first ? dynamic_cast<const TGeoUnion*>(first->GetBoolNode()) : nullptr;
+    if (!inner || (outer->GetLeftMatrix() && !outer->GetLeftMatrix()->IsIdentity()) ||
+        (inner->GetLeftMatrix() && !inner->GetLeftMatrix()->IsIdentity())) {
       LOGP(fatal, "Invalid folded IRIS CAD sensor shape at {}", path.Data());
     }
     arc = dynamic_cast<const TGeoTubeSeg*>(inner->GetLeftShape());
-    const auto wingLength = [&](const TGeoBoolNode& node) {
-      const auto* box = dynamic_cast<const TGeoBBox*>(node.GetRightShape());
-      const auto* matrix = node.GetRightMatrix();
-      if (!box || !matrix) {
-        LOGP(fatal, "Missing IRIS CAD tangent box at {}", path.Data());
-      }
-      double centre[3];
-      matrix->MasterToLocalVect(matrix->GetTranslation(), centre);
-      return std::abs(centre[1]) + box->GetDY();
-    };
-    leftWing = wingLength(*inner);
-    rightWing = wingLength(*outer);
   }
   if (!arc || std::abs(std::remainder((arc->GetPhi1() + arc->GetPhi2()) / 2., 360.)) > 1.e-6) {
     LOGP(fatal, "Missing centred cylindrical IRIS CAD sensor surface at {}", path.Data());
   }
-  return {arc->GetRmin(), arc->GetRmax() - arc->GetRmin(),
-          (arc->GetPhi2() - arc->GetPhi1()) / 2. * TMath::DegToRad(), 2. * arc->GetDz(), leftWing, rightWing};
+  const double radius = arc->GetRmin();
+  const double thickness = arc->GetRmax() - radius;
+  const double halfAngle = (arc->GetPhi2() - arc->GetPhi1()) / 2. * TMath::DegToRad();
+  if (!inner) {
+    return {radius, thickness, halfAngle, 2. * arc->GetDz(), 0., 0.};
+  }
+
+  const auto wingLength = [&](const TGeoUnion& node, int side, const char* wing) {
+    const auto* shape = node.GetRightShape();
+    const auto* matrix = node.GetRightMatrix();
+    if (!shape || shape->IsA() != TGeoBBox::Class() || !matrix || matrix->IsScale()) {
+      LOGP(fatal, "Invalid {} IRIS CAD tangent box at {}", wing, path.Data());
+    }
+    const auto* box = static_cast<const TGeoBBox*>(shape);
+    const double cosine = std::cos(halfAngle);
+    const double sine = side * std::sin(halfAngle);
+    const double expectedRotation[]{cosine, -sine, 0., sine, cosine, 0., 0., 0., 1.};
+    const auto* rotation = matrix->GetRotationMatrix();
+    for (int i = 0; i < 9; ++i) {
+      if (!(std::abs(rotation[i] - expectedRotation[i]) <= 1.e-6)) {
+        LOGP(fatal, "Unexpected axes for the {} IRIS CAD tangent box at {}", wing, path.Data());
+      }
+    }
+
+    double centre[3];
+    matrix->LocalToMaster(box->GetOrigin(), centre);
+    const double radial = cosine * centre[0] + sine * centre[1];
+    const double tangent = side * (-sine * centre[0] + cosine * centre[1]);
+    // The fixture overlaps the arc and box by 10 nm at the join.
+    constexpr double tolerance = 2.e-6; // cm
+    if (!(std::abs(box->GetDX() - thickness / 2.) <= tolerance &&
+          std::abs(radial - (radius + thickness / 2.)) <= tolerance &&
+          tangent > 0. && std::abs(tangent - box->GetDY()) <= tolerance &&
+          std::abs(centre[2]) <= tolerance && std::abs(box->GetDZ() - arc->GetDz()) <= tolerance)) {
+      LOGP(fatal, "Unexpected dimensions or placement for the {} IRIS CAD tangent box at {}", wing, path.Data());
+    }
+    return tangent + box->GetDY();
+  };
+  return {radius, thickness, halfAngle, 2. * arc->GetDz(), wingLength(*inner, -1, "left"), wingLength(*outer, 1, "right")};
 }
 } // namespace
 
@@ -237,12 +265,7 @@ void GeometryTGeo::Build(int loadTrans)
 //__________________________________________________________________________
 int GeometryTGeo::getSubDetID(int index) const
 {
-  if (index <= mLastChipIndexVD[mLastChipIndexVD.size() - 1]) {
-    return 0;
-  } else if (index > mLastChipIndexVD[mLastChipIndexVD.size() - 1]) {
-    return 1;
-  }
-  return -1; /// not found
+  return !mLastChipIndexVD.empty() && index <= mLastChipIndexVD.back() ? 0 : 1;
 }
 
 //__________________________________________________________________________

@@ -96,7 +96,7 @@ class GeometryTGeo : public o2::detectors::DetMatrixCache
   int getHalfStave(int index) const;
   int getModule(int index) const;
   int getChip(int index) const;
-  int getNumberOfChipsPerVDLayerAndPetal() const { return mNumberOfChipsPerLayerVD.empty() ? 1 : mNumberOfChipsPerLayerVD.front() / mNumberOfPetalsVD; }
+  int getNumberOfChipsPerVDLayerAndPetal() const { return mNumberOfPetalsVD == 0 || mNumberOfChipsPerLayerVD.empty() ? 1 : mNumberOfChipsPerLayerVD.front() / mNumberOfPetalsVD; }
 
   void defineMLOTSensors();
   int getBarrelLayer(int) const;

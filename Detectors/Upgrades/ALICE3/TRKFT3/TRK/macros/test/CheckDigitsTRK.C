@@ -49,9 +49,8 @@
 #include <TLegend.h>
 #include <TMCProcess.h>
 #include <TMath.h>
+#include <TNamed.h>
 #include <TPolyLine.h>
-#include <TTreeReader.h>
-#include <TTreeReaderValue.h>
 #include "SimulationDataFormat/MCTrack.h"
 #include <algorithm>
 #include <array>
@@ -82,7 +81,7 @@ struct VDZCrossing {
 };
 
 // On a folded sensor, find the reference on the physical chord before unrolling.
-bool getVDReferenceZ(int layer, const VDPoint& start, const VDPoint& end, double depth, float& hitZ)
+bool getVDReference(int layer, const VDPoint& start, const VDPoint& end, double depth, VDPoint& flatPoint)
 {
   auto localDepth = [layer](const VDPoint& p) {
     return Segmentation::curvedToFlat(layer, p.X(), p.Y()).Y();
@@ -103,7 +102,9 @@ bool getVDReferenceZ(int layer, const VDPoint& start, const VDPoint& end, double
       }
     }
   }
-  hitZ = start.Z() + fraction * (end.Z() - start.Z());
+  const VDPoint onChord(start + fraction * (end - start));
+  const auto flat = Segmentation::curvedToFlat(layer, onChord.X(), onChord.Y());
+  flatPoint.SetCoordinates(flat.X(), depth, onChord.Z());
   return true;
 }
 
@@ -151,11 +152,10 @@ void drawZPanel(const std::vector<ZSeries>& series, const char* title, double mi
 
 using XYPoint = std::array<double, 2>;
 using XYOutline = std::vector<XYPoint>;
-constexpr int fifthLayer = 4; // L0-L2 are VD, L3-L4 are the first two middle layers.
-
 double readTrackingRadius(const std::string& hitFile)
 {
-  std::ifstream config(std::filesystem::path(hitFile).parent_path() / "o2sim_configuration.ini");
+  const auto path = std::filesystem::path(hitFile).parent_path() / "o2sim_configuration.ini";
+  std::ifstream config(path);
   constexpr std::string_view key = "maxRTracking=";
   bool simCuts = false;
   for (std::string line; std::getline(config, line);) {
@@ -163,19 +163,26 @@ double readTrackingRadius(const std::string& hitFile)
       simCuts = line == "[SimCutParams]";
     } else if (simCuts && line.starts_with(key)) {
       double radius = 0.;
-      std::istringstream(line.substr(key.size())) >> radius;
-      return 10. * radius; // cm to mm
+      if ((std::istringstream(line.substr(key.size())) >> radius) && std::isfinite(radius) && radius >= 0.) {
+        return 10. * radius; // cm to mm
+      }
+      break;
     }
   }
+  Warning("CheckDigitsTRK", "Could not read SimCutParams.maxRTracking from %s", path.c_str());
   return 0.;
 }
 
-std::vector<XYOutline> getFifthLayerOutline(const o2::trk::GeometryTGeo& geometry)
+std::vector<XYOutline> getLayerOutline(const o2::trk::GeometryTGeo& geometry, int layer)
 {
   std::set<std::array<double, 4>> planar;
   std::vector<XYOutline> outlines;
+  if (layer < 0) {
+    return outlines;
+  }
+  gGeoManager->PushPath();
   for (int chip = 0; chip < geometry.getNumberOfChips(); ++chip) {
-    if (geometry.getLayerTRK(chip) != fifthLayer || !gGeoManager->cd(geometry.getMatrixPath(chip))) {
+    if (geometry.getLayerTRK(chip) != layer || !gGeoManager->cd(geometry.getMatrixPath(chip))) {
       continue;
     }
     const auto* shape = gGeoManager->GetCurrentVolume()->GetShape();
@@ -185,22 +192,33 @@ std::vector<XYOutline> getFifthLayerOutline(const o2::trk::GeometryTGeo& geometr
       matrix->LocalToMaster(local.data(), global);
       return {10. * global[0], 10. * global[1]};
     };
-    if (shape->IsA() == TGeoBBox::Class()) {
+    if (geometry.getSubDetID(chip) == 0 && Segmentation::isFoldedVD(layer)) {
+      const double width = Segmentation::getWidthVD(layer);
+      auto& outline = outlines.emplace_back();
+      for (int i = 0; i <= 360; ++i) {
+        const auto position = Segmentation::flatToCurved(layer, width * (i / 360. - 0.5), 0.);
+        outline.push_back(xy({position.X(), position.Y(), 0.}));
+      }
+    } else if (shape->IsA() == TGeoBBox::Class()) {
       const auto* box = static_cast<const TGeoBBox*>(shape);
       const auto* origin = box->GetOrigin();
       const auto a = xy({origin[0] - box->GetDX(), origin[1], origin[2]});
       const auto b = xy({origin[0] + box->GetDX(), origin[1], origin[2]});
       planar.insert({a[0], a[1], b[0], b[1]});
-    } else if (shape->IsA() == TGeoTube::Class()) {
+    } else if (shape->IsA() == TGeoTube::Class() || shape->IsA() == TGeoTubeSeg::Class()) {
       const auto* tube = static_cast<const TGeoTube*>(shape);
+      const auto* segment = dynamic_cast<const TGeoTubeSeg*>(tube);
+      const double firstPhi = segment ? segment->GetPhi1() : 0.;
+      const double lastPhi = segment ? segment->GetPhi2() : 360.;
       const double radius = 0.5 * (tube->GetRmin() + tube->GetRmax());
-      auto& circle = outlines.emplace_back();
+      auto& arc = outlines.emplace_back();
       for (int i = 0; i <= 360; ++i) {
-        const double phi = i * TMath::DegToRad();
-        circle.push_back(xy({radius * std::cos(phi), radius * std::sin(phi), 0.}));
+        const double phi = (firstPhi + i * (lastPhi - firstPhi) / 360.) * TMath::DegToRad();
+        arc.push_back(xy({radius * std::cos(phi), radius * std::sin(phi), 0.}));
       }
     }
   }
+  gGeoManager->PopPath();
   for (const auto& segment : planar) {
     outlines.push_back({{segment[0], segment[1]}, {segment[2], segment[3]}});
   }
@@ -208,7 +226,7 @@ std::vector<XYOutline> getFifthLayerOutline(const o2::trk::GeometryTGeo& geometr
 }
 
 void drawXYPanel(const std::vector<XYPoint>& hits, const std::vector<XYPoint>& digits,
-                 const std::vector<XYOutline>& outlines, double trackingRadius, const char* title)
+                 const std::vector<XYOutline>& outlines, int outlineLayer, double trackingRadius, const char* title)
 {
   double limit = 1.;
   auto include = [&limit](const auto& points) {
@@ -254,7 +272,7 @@ void drawXYPanel(const std::vector<XYPoint>& hits, const std::vector<XYPoint>& d
     outline->SetBit(TObject::kCanDelete);
     outline->Draw();
     if (firstOutline) {
-      legend->AddEntry(outline, "L4 active geometry", "l");
+      legend->AddEntry(outline, Form("L%d active geometry", outlineLayer), "l");
       firstOutline = false;
     }
   }
@@ -279,8 +297,8 @@ void drawXYPanel(const std::vector<XYPoint>& hits, const std::vector<XYPoint>& d
     graph->Draw("P SAME");
     legend->AddEntry(graph, Form("%s (%zu)", label, points.size()), "p");
   };
-  drawPoints(digits, kOrange + 7, 24, "Digit centres");
-  drawPoints(hits, kAzure + 2, 7, "Geant4 hits");
+  drawPoints(digits, kOrange + 7, 24, "Signal digits in first TF");
+  drawPoints(hits, kAzure + 2, 7, "Hits in represented events");
   legend->Draw();
 }
 } // namespace
@@ -321,7 +339,7 @@ void addTLines(float pitch)
 }
 
 void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile = "o2sim_HitsTRK.root", std::string inputGeom = "o2sim_geometry.root",
-                    std::string localRespFile = "", std::string zReferenceFile = "", std::string kineFile = "")
+                    std::string localRespFile = "", std::string zReferenceFile = "", std::string kineFile = "", int outlineLayer = 4)
 
 {
   gStyle->SetPalette(55);
@@ -430,6 +448,10 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
   std::vector<std::unordered_map<uint64_t, int>> mc2hitVec(nevH);
   std::vector<std::unordered_map<uint64_t, VDZCrossing>> vdZCrossings(nevH);
   std::vector<XYPoint> barrelHitsXY, barrelDigitsXY;
+  std::set<int> coverageEvents;
+  auto hasMatchingHitEvent = [nevH](const o2::MCCompLabel& label) {
+    return label.isValid() && label.getSourceID() == 0 && label.getEventID() >= 0 && label.getEventID() < nevH;
+  };
   std::unique_ptr<TFile> kineInput;
   TTree* kineTree = nullptr;
   std::vector<o2::MCTrack> kineTracks;
@@ -496,18 +518,15 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
       const int chip = hit.GetDetectorID(), track = hit.GetTrackID();
       const uint64_t key = (uint64_t(track) << 32) + chip;
       mc2hit.emplace(key, ih);
-      if (chip < nChips && isBarrel(chip)) {
-        barrelHitsXY.push_back({5. * (hit.GetStartX() + hit.GetX()), 5. * (hit.GetStartY() + hit.GetY())});
-      }
-      if (chip >= nChips || gman->getSubDetID(chip) != 0 || gman->getDisk(chip) >= 0 ||
+      if (chip < 0 || chip >= nChips || gman->getSubDetID(chip) != 0 || gman->getDisk(chip) >= 0 ||
           (kineTree && (track < 0 || static_cast<size_t>(track) >= tracks->size() || !(*tracks)[track].isPrimary()))) {
         continue;
       }
       const int layer = gman->getLayer(chip);
       const auto& matrix = gman->getMatrixL2G(chip);
-      float hitZ;
-      if (getVDReferenceZ(layer, matrix ^ hit.GetPosStart(), matrix ^ hit.GetPos(), yPlaneVD, hitZ)) {
-        auto [crossing, inserted] = vdZCrossings[im].try_emplace(key, VDZCrossing{layer, hitZ});
+      VDPoint flatHit;
+      if (getVDReference(layer, matrix ^ hit.GetPosStart(), matrix ^ hit.GetPos(), yPlaneVD, flatHit)) {
+        auto [crossing, inserted] = vdZCrossings[im].try_emplace(key, VDZCrossing{layer, flatHit.Z()});
         crossing->second.ambiguous = !inserted;
       }
     }
@@ -516,8 +535,6 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
   // LOOP over layers, then ROFRecords within each layer
   for (int iLayer = 0; iLayer < nDigitLayers; ++iLayer) {
     auto& rofArr = *rofRecordsArr[iLayer];
-    const int nROFRec = (int)rofArr.size();
-
     o2::dataformats::ConstMCTruthContainer<o2::MCCompLabel> labels;
     plabelsArr[iLayer]->copyandflatten(labels);
 
@@ -534,19 +551,15 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
 
         Int_t ix = (*digArr[iLayer])[iDigit].getRow(), iz = (*digArr[iLayer])[iDigit].getColumn();
         Int_t iDetID = (*digArr[iLayer])[iDigit].getChipIndex();
+        if (iDetID < 0 || iDetID >= nChips || !isBarrel(iDetID)) {
+          continue;
+        }
         Int_t layer = gman->getLayer(iDetID);
         Int_t disk = gman->getDisk(iDetID);
         Int_t subDetID = gman->getSubDetID(iDetID);
-        Int_t petalCase = gman->getPetalCase(iDetID);
-        Int_t stave = gman->getStave(iDetID);
-        Int_t halfstave = gman->getHalfStave(iDetID);
 
         Float_t x = 0.f, y = 0.f, z = 0.f;
         Float_t x_flat = 0.f, z_flat = 0.f;
-
-        if (disk != -1) {
-          continue; // skip disks for the moment
-        }
 
         if (subDetID != 0) {
           if (!seg.detectorToLocal(ix, iz, x, z, subDetID, layer, disk)) {
@@ -562,29 +575,31 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
           z = z_flat;
         }
 
-        o2::math_utils::Point3D<float> locD(x, y, z);     // local Digit curved
-        o2::math_utils::Point3D<float> locDF(-1, -1, -1); // local Digit flat
-
-        Int_t chipID = (*digArr[iLayer])[iDigit].getChipIndex();
+        const VDPoint locD(x, y, z);
+        const int chipID = iDetID;
         const auto gloD = gman->getMatrixL2G(chipID)(locD); // convert to global
-        barrelDigitsXY.push_back({10. * gloD.X(), 10. * gloD.Y()});
         const auto contributors = labels.getLabels(iDigit);
-        if (contributors.empty()) {
+        bool signalDigit = false;
+        for (const auto& label : contributors) {
+          if (hasMatchingHitEvent(label)) {
+            coverageEvents.insert(label.getEventID());
+            signalDigit = true;
+          }
+        }
+        if (signalDigit) {
+          barrelDigitsXY.push_back({10. * gloD.X(), 10. * gloD.Y()});
+        }
+        if (contributors.empty() || !hasMatchingHitEvent(contributors.front())) {
           continue;
         }
         const auto& lab = contributors.front();
-
         int trID = lab.getTrackID();
-
-        if (!lab.isValid() || lab.getEventID() >= nevH) {
-          continue;
-        }
 
         std::unordered_map<uint64_t, int>* mc2hit = &mc2hitVec[lab.getEventID()];
 
         // get MC info
         uint64_t key = (uint64_t(trID) << 32) + chipID;
-        if (subDetID == 0 && contributors.size() == 1 && lab.getSourceID() == 0) {
+        if (subDetID == 0 && contributors.size() == 1) {
           auto& crossings = vdZCrossings[lab.getEventID()];
           auto match = crossings.find(key);
           if (match != crossings.end() && !match->second.ambiguous) {
@@ -616,16 +631,15 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
         auto xyzLocE = gman->getMatrixL2G(chipID) ^ (hit.GetPos()); // inverse conversion from global to local
         auto xyzLocS = gman->getMatrixL2G(chipID) ^ (hit.GetPosStart());
 
-        // Hit local reference: Both VD and MLOT use response-plane interpolation (in flat local frame).
-        // For VD, transform curved → flat first, then interpolate.
-        o2::math_utils::Vector3D<float> locH;  /// Hit reference (at response plane)
-        o2::math_utils::Vector3D<float> locHS; /// Hit, start pos
-        locHS.SetCoordinates(xyzLocS.X(), xyzLocS.Y(), xyzLocS.Z());
-        o2::math_utils::Vector3D<float> locHE; /// Hit, end pos
-        locHE.SetCoordinates(xyzLocE.X(), xyzLocE.Y(), xyzLocE.Z());
-        o2::math_utils::Vector3D<float> locHF;
-
-        if (subDetID == 0) {
+        VDPoint locH; // Reference hit at the response plane in the flat frame.
+        const auto& locHS = xyzLocS;
+        const auto& locHE = xyzLocE;
+        const bool folded = subDetID == 0 && seg.isFoldedVD(layer);
+        if (folded) {
+          if (!getVDReference(layer, locHS, locHE, yPlaneVD, locH)) {
+            continue;
+          }
+        } else if (subDetID == 0) {
           // VD: Interpolate to VD reference plane in flat frame; apply same r to X and Z
           auto flatSta = seg.curvedToFlat(layer, locHS.X(), locHS.Y());
           auto flatEnd = seg.curvedToFlat(layer, locHE.X(), locHE.Y());
@@ -644,27 +658,21 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
         int row = 0, col = 0;
         float xlc = 0., zlc = 0.;
 
-        if (subDetID == 0) {
-          Float_t x_flat = 0.f, y_flat = 0.f;
-          // locH is already in flat frame from interpolation above; convert digit to flat for comparison
-          o2::math_utils::Vector2D<float> xyFlatD = seg.curvedToFlat(layer, locD.X(), locD.Y());
-          locDF.SetCoordinates(xyFlatD.X(), xyFlatD.Y(), locD.Z());
-          locHF.SetCoordinates(locH.X(), locH.Y(), locH.Z()); // locH already in flat frame
-          seg.localToDetector(locHF.X(), locHF.Z(), row, col, subDetID, layer, disk);
-        } else {
-          seg.localToDetector(locH.X(), locH.Z(), row, col, subDetID, layer, disk);
+        if (!seg.localToDetector(locH.X(), locH.Z(), row, col, subDetID, layer, disk) && folded) {
+          continue;
         }
 
         seg.detectorToLocal(row, col, xlc, zlc, subDetID, layer, disk);
 
         if (subDetID == 0) {
+          const float digitRow = folded ? x_flat : seg.curvedToFlat(layer, locD.X(), locD.Y()).X();
           nt->Fill(chipID,                                                           /// detector ID
                    gloD.X(), gloD.Y(), gloD.Z(),                                     /// global position retrieved from the digit: digit (row, col) ->local position -> global potision
                    ix, iz,                                                           /// row and column of the digit
                    row, col,                                                         /// row and col retrieved from the hit: hit global position -> hit local position -> detector position (row, col)
                    locH.X(), locH.Z(),                                               /// x and z of the hit in the local reference frame: hit global position -> hit local position
                    xlc, zlc,                                                         /// x and z of the hit in the local frame: hit global position -> hit local position -> detector position (row, col) -> local position
-                   locHF.X() - locDF.X(), locHF.Z() - locDF.Z());                    /// difference in x and z between the hit and the digit in the local frame
+                   locH.X() - digitRow, locH.Z() - z_flat);                         /// difference in x and z between the hit and the digit in the local frame
           nt2->Fill(chipID, gloD.Z(), locHS.X() - locHE.X(), locHS.Z() - locHE.Z()); /// differences between local hit start and hit end positions
         } else {
           nt->Fill(chipID,                                                           /// detector ID
@@ -683,19 +691,29 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
 
   } // end loop on layers
 
-  const auto fifthLayerOutline = getFifthLayerOutline(*gman);
+  // TRK does not write an MC-event-to-ROF map. Use source-0 labels to identify
+  // events represented by the first time frame, then keep all barrel hits in those events.
+  for (int event : coverageEvents) {
+    for (const auto& hit : *hitArray[event]) {
+      const int chip = hit.GetDetectorID();
+      if (chip >= 0 && chip < nChips && isBarrel(chip)) {
+        barrelHitsXY.push_back({5. * (hit.GetStartX() + hit.GetX()), 5. * (hit.GetStartY() + hit.GetY())});
+      }
+    }
+  }
+  const auto layerOutline = getLayerOutline(*gman, outlineLayer);
   const double trackingRadius = readTrackingRadius(hitfile);
   auto* xyReadout = new TCanvas("trkXYReadout", "TRK transverse readout", 820, 900);
   xyReadout->cd();
-  drawXYPanel(barrelHitsXY, barrelDigitsXY, fifthLayerOutline, trackingRadius, "Recorded TRK barrel hits and digits");
+  drawXYPanel(barrelHitsXY, barrelDigitsXY, layerOutline, outlineLayer, trackingRadius, "TRK barrel hit and digit coverage");
   xyReadout->SaveAs("trkdigits_hits_and_digits_xy.pdf");
   xyReadout->SaveAs("trkdigits_hits_and_digits_xy.png");
   {
     TDirectory::TContext output(f);
     xyReadout->Write();
   }
-  Info("CheckDigitsTRK", "Barrel x-y: %zu hits, %zu digits, %zu L4 sensor outlines",
-       barrelHitsXY.size(), barrelDigitsXY.size(), fifthLayerOutline.size());
+  Info("CheckDigitsTRK", "Barrel x-y: %zu hits in %zu events, %zu first-frame signal digits, %zu sensor outlines",
+       barrelHitsXY.size(), coverageEvents.size(), barrelDigitsXY.size(), layerOutline.size());
 
   // digit maps in the xy and yz planes
   auto canvXY = new TCanvas("canvXY", "", 1600, 2400);
@@ -849,30 +867,18 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
 
     std::unique_ptr<TFile> reference;
     const TH1D* referenceL0 = nullptr;
-    auto legacyReference = std::make_unique<TH1D>("vdZLegacyReference", "", 257, -64.25, 64.25);
-    legacyReference->SetDirectory(nullptr);
+    const TNamed vdZSelection("vdZSelection", kineTree ? "v1:primary" : "v1:all-tracks");
     if (!zReferenceFile.empty()) {
       reference.reset(TFile::Open(zReferenceFile.c_str(), "READ"));
       if (reference && !reference->IsZombie()) {
-        referenceL0 = reference->Get<TH1D>("vdZPixelL0");
-        if (!referenceL0) {
-          // Older CheckDigits.root files have only the ntuple. Use the current
-          // geometry's chip IDs for a reference made with the same layout.
-          if (auto* refDigits = reference->Get<TTree>("ntd"); refDigits && refDigits->GetBranch("id") && refDigits->GetBranch("dz")) {
-            TTreeReader reader(refDigits);
-            TTreeReaderValue<float> chip(reader, "id"), dz(reader, "dz");
-            while (reader.Next()) {
-              const int id = *chip;
-              if (id >= 0 && id < nChips && gman->getSubDetID(id) == 0 && gman->getDisk(id) < 0 && gman->getLayer(id) == 0) {
-                legacyReference->Fill(*dz * cmToMicrons);
-              }
-            }
-            referenceL0 = legacyReference.get();
-          }
+        const auto* selection = reference->Get<TNamed>(vdZSelection.GetName());
+        if (selection && std::string_view(selection->GetTitle()) == vdZSelection.GetTitle()) {
+          referenceL0 = reference->Get<TH1D>("vdZPixelL0");
         }
       }
       if (!referenceL0 || referenceL0->GetEntries() == 0) {
-        Warning("CheckDigitsTRK", "No L0 residuals found in reference %s", zReferenceFile.c_str());
+        Warning("CheckDigitsTRK", "No L0 residuals with selection %s in %s; regenerate the reference with the same track selection",
+                vdZSelection.GetTitle(), zReferenceFile.c_str());
         referenceL0 = nullptr;
       }
     }
@@ -884,6 +890,7 @@ void CheckDigitsTRK(std::string digifile = "trkdigits.root", std::string hitfile
     }
     std::vector<ZSeries> pixel, centroid, phase;
     f->cd();
+    vdZSelection.Write();
     for (int layer = 0; layer < nVDLayers; ++layer) {
       const int colour = colours[layer % colours.size()];
       pixel.push_back({vdPixelZ[layer].get(), Form("L%d", layer), colour});

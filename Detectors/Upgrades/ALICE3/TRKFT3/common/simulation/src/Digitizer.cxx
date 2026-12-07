@@ -541,6 +541,7 @@ void Digitizer<DetID>::processHit(const o2::trkft3::Hit& hit, uint32_t& maxFr, i
   // LOG(info)<< " After shift: S = " << xyzLocS.Y()*1e4 << "  E = " << xyzLocE.Y()*1e4;
 
   // collect charge in every pixel which might be affected by the hit
+  int clampedResponseSteps = 0;
   for (int iStep = nSteps; iStep--;) {
     // Get the pixel ID
     const auto readout = readoutPosition(xyzLocS);
@@ -569,6 +570,7 @@ void Digitizer<DetID>::processHit(const o2::trkft3::Hit& hit, uint32_t& maxFr, i
       if (folded) {
         // Pixel selection already succeeded. Subtraction of local positions
         // can round their offset past a half-pixel response boundary.
+        clampedResponseSteps += std::abs(rowOffset) > rowMax || std::abs(colOffset) > colMax;
         rowOffset = std::clamp(rowOffset, -rowMax, rowMax);
         colOffset = std::clamp(colOffset, -colMax, colMax);
       }
@@ -602,6 +604,9 @@ void Digitizer<DetID>::processHit(const o2::trkft3::Hit& hit, uint32_t& maxFr, i
         respMatrix[rowDest * colSpan + colDest] += rspmat->getValue(irow, icol, mSimRespOrientation ? !flipRow : flipRow, flipCol);
       }
     }
+  }
+  if (clampedResponseSteps > 0) {
+    LOGP(debug, "Folded TRK chip {} track {} clamped the response offset in {}/{} steps", chipID, hit.GetTrackID(), clampedResponseSteps, nSteps);
   }
   LOG(debug) << "Response done; adding labels; making digits";
   // fire the pixels assuming Poisson(n_response_electrons)

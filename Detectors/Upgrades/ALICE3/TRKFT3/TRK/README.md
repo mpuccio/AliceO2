@@ -49,10 +49,17 @@ split silicon layout has two chip and sensor volumes per layer, with
 `_H0` for the negative-z half and `_H1` for the positive-z half.
 Sensor IDs run in petal, layer, then half order. Use matching dimensions
 across the halves and petals on each layer. The folded L0 shape is the
-union of a centred cylindrical sector and two tangent boxes. The
-digitiser samples each folded hit in physical coordinates and unfolds its
-deposition points for pixel response. L1 and L2 use centred cylindrical
-sectors. The original one-chip cylindrical geometry keeps its existing names.
+union of a centred cylindrical sector and two tangent boxes. Import
+checks the two boxes' axes, dimensions and placement at the arc joins.
+The inner union adds the negative-phi wing and the outer union adds the
+positive-phi wing. The digitiser samples each folded hit in physical
+coordinates and unfolds its deposition points for pixel response. L1 and L2
+use centred cylindrical sectors. The original one-chip cylindrical geometry
+keeps its existing names.
+
+With a CAD fixture, the air extension adds a union to the shared barrel's
+existing `TGeoCompositeShape` so its envelope contains the IRIS exterior
+under TRK.
 
 ## Longitudinal digit QA
 
@@ -71,21 +78,20 @@ unambiguously labelled pixels from one track, event and sensor. Pixels
 with multiple MC contributors are excluded.
 
 The optional fifth argument is a reference `CheckDigits.root` for
-the L0 comparison. With an older reference file, the macro interprets
-the chip IDs using the current geometry, so both runs must use the same
-layout. The optional sixth argument is the matching `o2sim_Kine.root`.
+the L0 comparison. Generate it with the same track selection as the
+current run. The optional sixth argument is the matching `o2sim_Kine.root`.
 It restricts the four panels to primary tracks. The macro reads the first
-digit time frame.
+digit time frame. Folded-sensor residuals use the hit's physical chord
+to find the reference point before flattening it.
 
 The macro also saves `trkdigits_hits_and_digits_xy.pdf` and
 `trkdigits_hits_and_digits_xy.png`, with the canvas `trkXYReadout`
-in `CheckDigits.root`. The single x–y view overlays all recorded
-barrel hits, digit centres and the active L4 sensor geometry.
-When the hit file's directory
-contains `o2sim_configuration.ini`, the macro draws the transport
-radius where it lies inside the plot. A 9 cm transport radius
-clips L4 in the segmented layout. The L4 coverage replay uses
-`SimCutParams.maxRTracking=11` and digits from that same replay.
+in `CheckDigits.root`. The x–y view overlays signal digit centres from
+the first time frame and recorded barrel hits from the events identified
+by those digits' source-0 labels. The optional seventh argument selects
+the barrel layer outline and defaults to 4. Pass `-1` to omit the outline.
+The macro reads the transport radius from `o2sim_configuration.ini`
+beside the hit file and draws it when it lies inside the plot.
 
 ## Custom Geometry Configuration
 
