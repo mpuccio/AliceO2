@@ -61,6 +61,12 @@ With a CAD fixture, the air extension adds a union to the shared barrel's
 existing `TGeoCompositeShape` so its envelope contains the IRIS exterior
 under TRK.
 
+The full-length bounded fixture stores its vacuum as `IrisBoundedVacuum`.
+O2 builds that class and its ROOT dictionary into `libO2CADSupport`.
+Set `TRKBase.irisCADFile` to the path of the external fixture and skip the
+`A3IP` module when running O2. In a standalone ROOT session, load
+`libO2CADSupport` before importing the fixture.
+
 ## Longitudinal digit QA
 
 [`CheckDigitsTRK.C`](macros/test/CheckDigitsTRK.C) writes
