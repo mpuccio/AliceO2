@@ -12,6 +12,7 @@
 # Detectors/Base/src provides the bvh2 headers (bvh2_third_party.h, bvh2_extra_kernels.h) shared with O2Tessellated.
 o2_add_library(CADSupport
                SOURCES src/O2BVHSurfaceSolid.cxx
+                       src/IrisBoundedVacuum.cxx
                        src/O2BVHAssembly.cxx
                        src/O2SurfaceSolidIO.cxx
                        src/O2OverlapCheck.cxx
@@ -23,6 +24,7 @@ o2_add_library(CADSupport
 
 o2_target_root_dictionary(CADSupport
                           HEADERS include/CADSupport/O2BVHSurfaceSolid.h
+                                  include/CADSupport/IrisBoundedVacuum.h
                                   include/CADSupport/O2BVHAssembly.h
                                   include/CADSupport/O2FlatCSG.h
                           LINKDEF src/CADSupportLinkDef.h)
