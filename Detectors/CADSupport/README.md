@@ -112,6 +112,95 @@ Other conversion options:
 | `--print-tree` | print the assembly tree and exit |
 | `--in-field [IFIELD,FIELDM]` | take field tracking parameters from the live field (seed `2,10`) |
 
+## Reduce ROOT geometry storage
+
+Use the installed `o2-cadsupport-reduce-geometry` on a single-key ROOT
+geometry export. It accepts a `TGeoManager` from the converter or an
+exported `TGeoVolume` such as the IRIS assembly. Give it new output
+paths and the existing ROOT key name.
+
+```sh
+o2-cadsupport-reduce-geometry --input geometry.root --key IRIS \
+  --output geometry-lzma.root --report geometry-lzma.json --summary geometry-lzma.txt
+```
+
+Omit `--output` to inventory the input. The default rewrite uses ROOT
+LZMA level 6 and the existing geometry streamers. Use `--compression
+505` for ZSTD level 5 or `--help` for the format of other settings.
+The tool reports import times independently of file sizes. It measures
+the file and ROOT key exactly. Nested objects share the compressed
+record, so standalone shape and hierarchy streams estimate attribution.
+Exact curved surfaces, trim data, mesh coordinates, facet indices and
+normals have separate counters.
+
+An exported volume can also use `--share-identical`. It compares
+navigable CAD shape streams byte for byte after neutralizing each
+shape's registry index. Shapes must have the same name and streamable
+state. The tool shares only the solid pointer. It retains each volume,
+placement matrix, copy number and medium. Boolean and scaled shape
+operands are excluded. Existing pointer sharing is counted separately.
+The manager rewrite uses regular ROOT voxel reconstruction on import.
+The rewrite retains serialized tessellation normals when present.
+
+### Approximate passive tessellations
+
+For exported volumes, pass `--approximate allowlist.json` with exact
+placement paths through the volume tree and displacement tolerances in
+centimetres. Use a separate output file for this mode. The allowlist
+declares the selected parts passive.
+
+```json
+{
+  "protected_beam_radius_cm": 3.0,
+  "protected_paths": ["/IRIS/ReadoutEnvelope_1"],
+  "passive_parts": [
+    {"path": "/IRIS/ExternalSupport_1/Bracket_7", "max_surface_shift_cm": 0.001}
+  ]
+}
+```
+
+The beam guard is a cylinder along the input geometry's Z axis with a
+minimum radius of 3 cm. If the overall bounding box reaches the guard,
+the projected triangle boxes can still certify clearance, for example
+for an annular part. The lower bound must exceed the cylinder radius
+plus the full displacement allowance in every placement. Sensitive
+media, silicon, beryllium, named beamline and readout parts, protected
+path prefixes and Boolean operands are excluded. Explicitly list every
+instance of a selected logical volume. This mode handles closed, triangular `O2Tessellated`
+leaf solids.
+
+The tool snaps vertices to a power-of-two grid, preserving triangle
+connectivity and bounding the displacement of corresponding surface
+points. It rejects merged vertices, reversed or degenerate facets,
+unpaired edges and failed closure. Isolated compression estimates in
+the report show the storage contribution of each edited solid. The
+output is a candidate for part views, overlap, material-ray and
+transport comparisons. The displacement bound does not test for
+self-intersection or changes to secondary particle transport.
+
+### Store bounded Bézier surfaces
+
+`O2BVHSurfaceSolid::AddBezierSurface` accepts degree-one through degree-five
+polynomial and rational Bézier spans with normalized U and V breakpoints.
+The net is ordered by U span, V span, U pole, V pole and XYZ. Rational
+faces carry one finite positive weight per pole in the same order.
+Polynomial faces use an empty weight vector. Optional trim loops use the
+same bounded-curve records as the quadric faces.
+
+An instance can reference an earlier absolute net with the same span
+and degree counts. In that case it carries a translation and residual
+control points in the corresponding net order. This lets a repeated
+profile keep its local seam corrections. Weights remain absolute on
+each face, including those with residual control points. ROOT stores the
+span records and rebuilds the conservative control-hull bounds on import.
+Ray intersections evaluate the surface and its trim domain. The generated
+display mesh serves the ROOT drawing interface.
+
+Use the existing shape closure and material-path checks when assembling
+planes, quadrics and Bézier faces into a solid. Rational face records
+require CADSupport with rational surface support. Existing polynomial
+records reopen with an empty weight vector.
+
 ## Convert part of a model
 
 `--include-name RE` and `--exclude-name RE` select CAD labels by regular expression. Both may be

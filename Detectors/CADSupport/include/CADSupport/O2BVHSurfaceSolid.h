@@ -42,6 +42,22 @@ struct BVHSurfaceCurveRecord {
   std::vector<double> knots;   ///< B-spline clamped flat knot vector
 };
 
+/// Tensor-product Bézier spans on a normalized face domain.
+/// Poles run in U span, V span, U pole, V pole, XYZ order, in cm.
+struct BVHBezierGrid {
+  int degreeU = 0;
+  int degreeV = 0;
+  std::vector<double> knotsU;
+  std::vector<double> knotsV;
+  std::vector<double> poles;
+  /// When set, poles are residuals against this earlier absolute grid translated by the face origin.
+  int reference = -1;
+  /// Absolute positive weights, one per pole in the same order. Empty denotes a polynomial face.
+  std::vector<double> weights;
+
+  ClassDefNV(BVHBezierGrid, 2);
+};
+
 /// The persistent record of one successful Add*Surface call; reading a solid back replays the records.
 struct BVHSurfaceRecord {
   enum Kind { PlanarPolygon = 0,
@@ -49,7 +65,9 @@ struct BVHSurfaceRecord {
               Cylindrical = 2,
               Spherical = 3,
               Conical = 4,
-              Toroidal = 5 };
+              Toroidal = 5,
+              Bezier = 6,
+              RationalBezier = 7 };
 
   int kind = PlanarPolygon;
   double origin[3] = {0., 0., 0.}; ///< origin / centerPoint / center
@@ -71,6 +89,7 @@ struct BVHSurfaceRecord {
   /// Sidecar v3 boundary edge identities in curve order: an edge-table index and a BoundaryEdgeFlag byte; empty when not stated.
   std::vector<unsigned int> boundaryEdgeIds;
   std::vector<unsigned char> boundaryEdgeFlags;
+  BVHBezierGrid bezier;
 
   /// How many entries \a scalars must hold for \a kind, or -1 for an unknown kind.
   static int expectedScalarCount(int recordKind);
@@ -140,6 +159,11 @@ class O2BVHSurfaceSolid : public TGeoBBox
       return curve;
     }
   };
+
+  /// Add a spline face using its Bézier spans, optionally weighted. An empty trim denotes the whole unit square.
+  bool AddBezierSurface(const BVHBezierGrid& grid, const Point3D& shift, bool reversed,
+                        const std::vector<PlanarBoundaryCurve>& outerTrim = {},
+                        const std::vector<std::vector<PlanarBoundaryCurve>>& innerTrims = {});
 
   /// Add an exact planar surface bounded by line/arc wires; axisU and axisV are orthonormal and axisU x axisV points out.
   bool AddCurvedPlanarSurface(const Point3D& origin, const Point3D& axisU, const Point3D& axisV,
@@ -423,7 +447,7 @@ class O2BVHSurfaceSolid : public TGeoBBox
   /// The source model's declared tolerance in cm; 0 when unknown. See SetModelTolerance.
   double fModelTolerance = 0.;
 
-  ClassDefOverride(O2BVHSurfaceSolid, 3) // BVH surface-bounded shape class
+  ClassDefOverride(O2BVHSurfaceSolid, 5) // BVH surface-bounded shape class
 };
 
 } // namespace cad

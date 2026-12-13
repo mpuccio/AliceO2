@@ -26,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -2219,12 +2220,21 @@ inline bool curveTrimContains(const CurveWire& outerWire, const std::vector<Curv
 inline constexpr int kContourQuadratureOrder = 20;
 inline constexpr double kContourMaxSpanU = 0.25 * kPi;
 
+struct ContourIntegrationOptions {
+  double relativeTolerance = 0.;  ///< zero uses the fixed rule on each sub-interval
+  std::span<const double> uKnots{};
+  std::span<const double> vKnots{};
+};
+
 /// Integrate F(u, v) dv along one directed curve of a trim wire, from \a from to \a to in the
 /// curve's own [0, 1] parameter.
 template <typename Antiderivative>
 double contourIntegralAlongCurve(const Curve2D& curve, const Antiderivative& antiderivative, double from,
-                                 double to)
+                                 double to, const ContourIntegrationOptions& options = {})
 {
+  if (curve.kind == CurveKind::Line && curve.lineStart.vCoord == curve.lineEnd.vCoord) {
+    return 0.;
+  }
   static thread_local std::vector<double> nodes;
   static thread_local std::vector<double> weights;
   if (static_cast<int>(nodes.size()) != kContourQuadratureOrder) {
@@ -2234,10 +2244,48 @@ double contourIntegralAlongCurve(const Curve2D& curve, const Antiderivative& ant
   static thread_local std::vector<double> breakpoints;
   breakpoints.clear();
   breakpoints.push_back(from);
-  curve.appendInteriorKnots(std::min(from, to), std::max(from, to), breakpoints);
+  const double first = std::min(from, to), last = std::max(from, to);
+  curve.appendInteriorKnots(first, last, breakpoints);
+  if (curve.kind == CurveKind::Line) {
+    const auto addSpanCrossings = [&](double start, double end, std::span<const double> knots) {
+      if (start != end) {
+        for (const double knot : knots) {
+          const double t = (knot - start) / (end - start);
+          if (t > first && t < last) {
+            breakpoints.push_back(t);
+          }
+        }
+      }
+    };
+    // Split straight trims exactly where they cross a polynomial patch seam.
+    addSpanCrossings(curve.lineStart.uCoord, curve.lineEnd.uCoord, options.uKnots);
+    addSpanCrossings(curve.lineStart.vCoord, curve.lineEnd.vCoord, options.vKnots);
+  }
   std::sort(breakpoints.begin() + 1, breakpoints.end(),
             [forward = (to >= from)](double first, double second) { return forward ? first < second : first > second; });
   breakpoints.push_back(to);
+
+  const auto estimate = [&](double low, double high) {
+    const double half = 0.5 * (high - low);
+    const double mid = 0.5 * (high + low);
+    double value = 0.;
+    for (int nodeIndex = 0; nodeIndex < kContourQuadratureOrder; ++nodeIndex) {
+      const double parameter = mid + half * nodes[nodeIndex];
+      const Vec2 point = curve.pointAt(parameter);
+      const Vec2 derivative = curve.derivativeAt(parameter);
+      value += weights[nodeIndex] * half * antiderivative(point.uCoord, point.vCoord) * derivative.vCoord;
+    }
+    return value;
+  };
+  const auto refine = [&](auto&& self, double low, double high, double coarse, int depth) -> double {
+    const double mid = 0.5 * (low + high);
+    const double left = estimate(low, mid), right = estimate(mid, high);
+    const double change = std::abs(left + right - coarse);
+    if (!depth || change <= options.relativeTolerance * (1. + std::abs(left) + std::abs(right))) {
+      return left + right;
+    }
+    return self(self, low, mid, left, depth - 1) + self(self, mid, high, right, depth - 1);
+  };
 
   double total = 0.;
   for (size_t segment = 0; segment + 1 < breakpoints.size(); ++segment) {
@@ -2251,14 +2299,8 @@ double contourIntegralAlongCurve(const Curve2D& curve, const Antiderivative& ant
     for (int piece = 0; piece < pieces; ++piece) {
       const double low = segmentFrom + (segmentTo - segmentFrom) * piece / pieces;
       const double high = segmentFrom + (segmentTo - segmentFrom) * (piece + 1) / pieces;
-      const double half = 0.5 * (high - low);
-      const double mid = 0.5 * (high + low);
-      for (int nodeIndex = 0; nodeIndex < kContourQuadratureOrder; ++nodeIndex) {
-        const double parameter = mid + half * nodes[nodeIndex];
-        const Vec2 point = curve.pointAt(parameter);
-        const Vec2 derivative = curve.derivativeAt(parameter);
-        total += weights[nodeIndex] * half * antiderivative(point.uCoord, point.vCoord) * derivative.vCoord;
-      }
+      const double coarse = estimate(low, high);
+      total += options.relativeTolerance > 0. ? refine(refine, low, high, coarse, 12) : coarse;
     }
   }
   return total;
@@ -2267,20 +2309,20 @@ double contourIntegralAlongCurve(const Curve2D& curve, const Antiderivative& ant
 /// Green's theorem over a wire-trimmed patch: the double integral of f is the contour integral of F dv, F the u-antiderivative of f; seams are bridged.
 template <typename Antiderivative>
 double integrateOverCurveTrimByParts(const CurveWire& outerWire, const std::vector<CurveWire>& innerWires,
-                                     const Antiderivative& antiderivative)
+                                     const Antiderivative& antiderivative, const ContourIntegrationOptions& options = {})
 {
-  const auto loopIntegral = [&antiderivative](const CurveWire& wire) {
+  const auto loopIntegral = [&antiderivative, &options](const CurveWire& wire) {
     double total = 0.;
     for (size_t index = 0; index < wire.curves.size(); ++index) {
       const auto& curve = wire.curves[index];
-      total += contourIntegralAlongCurve(curve, antiderivative, 0., 1.);
+      total += contourIntegralAlongCurve(curve, antiderivative, 0., 1., options);
       // seam bridge: a straight run from this curve's end to the next curve's start
       const Vec2 seamFrom = curve.endPoint();
       const Vec2 seamTo = wire.curves[(index + 1) % wire.curves.size()].startPoint();
       const double deltaV = seamTo.vCoord - seamFrom.vCoord;
       if (deltaV != 0.) {
         const Curve2D bridge = Curve2D::makeLine(seamFrom, seamTo);
-        total += contourIntegralAlongCurve(bridge, antiderivative, 0., 1.);
+        total += contourIntegralAlongCurve(bridge, antiderivative, 0., 1., options);
       }
     }
     return total;
@@ -2769,8 +2811,18 @@ class BoundedSurface
   virtual void appendIntersections(const Vec3& rayOrigin, const Vec3& rayDirection, double minDistance,
                                    double maxDistance, std::vector<RayHit>& hits) const = 0;
 
+  /// Like appendIntersections, with optional reporting of rejected roots close to a CAD seam.
+  virtual void appendContainmentIntersections(const Vec3& origin, const Vec3& direction, double minDistance,
+                                              double maxDistance, std::vector<RayHit>& hits, double, bool*) const
+  {
+    appendIntersections(origin, direction, minDistance, maxDistance, hits);
+  }
+
   /// Squared distance from a 3D point to the trimmed patch (used for Safety).
   virtual double distanceSqToPatch(const Vec3& point) const = 0;
+
+  /// Conservative squared distance to the patch, used for transport safety.
+  virtual double safetySq(const Vec3& point) const { return distanceSqToPatch(point); }
 
   /// Outward-oriented normal at (or nearest to) the given point.
   virtual Vec3 normalAt(const Vec3& point) const = 0;
@@ -3517,6 +3569,36 @@ class CylindricalBoundedSurface final : public BoundedSurface
   void appendIntersections(const Vec3& rayOrigin, const Vec3& rayDirection, double minDistance,
                            double maxDistance, std::vector<RayHit>& hits) const override
   {
+    appendCylinderIntersections(rayOrigin, rayDirection, minDistance, maxDistance, hits, 0., nullptr);
+  }
+
+  void appendContainmentIntersections(const Vec3& rayOrigin, const Vec3& rayDirection, double minDistance,
+                                      double maxDistance, std::vector<RayHit>& hits, double modelTolerance,
+                                      bool* ambiguous) const override
+  {
+    appendCylinderIntersections(rayOrigin, rayDirection, minDistance, maxDistance, hits, modelTolerance, ambiguous);
+  }
+
+ private:
+  bool nearTrim(double phi, double height, double tolerance) const
+  {
+    if (mHasWireTrim) {
+      const Vec2 uv{unwrapAngleInto(phi, mPhiStart, mPhiStart + mPhiSweep), height};
+      // This conservative parametric band only prompts another ray. It never accepts a hit.
+      const double band = tolerance / std::min(1., mRadius);
+      const auto near = [&](const CurveWire& wire) {
+        return wire.classify(uv, band) == WireClassification::Boundary;
+      };
+      return near(mTrimOuter) || std::any_of(mTrimInner.begin(), mTrimInner.end(), near);
+    }
+    return height >= mHeightMin - tolerance && height <= mHeightMax + tolerance &&
+           angleInSweepRange(phi, mPhiStart, mPhiSweep, tolerance / mRadius);
+  }
+
+  void appendCylinderIntersections(const Vec3& rayOrigin, const Vec3& rayDirection, double minDistance,
+                                   double maxDistance, std::vector<RayHit>& hits, double modelTolerance,
+                                   bool* ambiguous) const
+  {
     const Vec3 localOrigin = toLocal(rayOrigin);
     const Vec3 localDirection{dot(rayDirection, mAxisU), dot(rayDirection, mAxisV), dot(rayDirection, mAxisW)};
 
@@ -3549,11 +3631,12 @@ class CylindricalBoundedSurface final : public BoundedSurface
       const double hitHeight = localOrigin.zCoord + candidate * localDirection.zCoord;
       const double hitPhi = std::atan2(hitV, hitU);
       bool onTrimBoundary = false;
-      if (mHasWireTrim) {
-        if (!pointInTrim(hitPhi, hitHeight, &onTrimBoundary)) {
-          continue;
+      const bool accepted = mHasWireTrim ? pointInTrim(hitPhi, hitHeight, &onTrimBoundary)
+                                         : heightInRange(hitHeight) && phiInSweep(hitPhi);
+      if (!accepted) {
+        if (ambiguous != nullptr && !*ambiguous && modelTolerance > kTolerance) {
+          *ambiguous = nearTrim(hitPhi, hitHeight, modelTolerance);
         }
-      } else if (!heightInRange(hitHeight) || !phiInSweep(hitPhi)) {
         continue;
       }
       const double radialDistance = std::hypot(hitU, hitV);
@@ -3562,6 +3645,7 @@ class CylindricalBoundedSurface final : public BoundedSurface
     }
   }
 
+ public:
   /// Distance to the patch: exact for the parametric rectangle, a lower bound for a wire trim.
   double distanceSqToPatch(const Vec3& point) const override
   {

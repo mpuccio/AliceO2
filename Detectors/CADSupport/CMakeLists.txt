@@ -76,6 +76,12 @@ o2_add_executable(
   PUBLIC_LINK_LIBRARIES O2::CADSupport ROOT::Geom ROOT::GeomPainter ROOT::RIO
                         nlohmann_json::nlohmann_json)
 
+o2_add_executable(
+  reduce-geometry
+  COMPONENT_NAME CADSupport
+  SOURCES tools/reduceGeometry.cxx
+  PUBLIC_LINK_LIBRARIES O2::CADSupport ROOT::Geom ROOT::RIO nlohmann_json::nlohmann_json)
+
 install(PROGRAMS tools/o2-cad-to-tgeo
                  tools/o2-tgeo-to-cad
                  tools/compat/O2_CADtoTGeo.py
@@ -88,6 +94,7 @@ install(DIRECTORY tools/
         PATTERN "__pycache__" EXCLUDE
         PATTERN "o2-cad-to-tgeo" EXCLUDE
         PATTERN "o2-tgeo-to-cad" EXCLUDE
+        PATTERN "reduceGeometry.cxx" EXCLUDE
         PATTERN "compat" EXCLUDE)
 
 install(DIRECTORY examples/

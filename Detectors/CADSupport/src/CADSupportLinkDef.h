@@ -18,6 +18,7 @@
 #pragma link off all functions;
 
 #pragma link C++ class o2::cad::BVHSurfaceCurveRecord + ;
+#pragma link C++ class o2::cad::BVHBezierGrid + ;
 #pragma link C++ class o2::cad::BVHSurfaceRecord + ;
 #pragma link C++ class std::vector < o2::cad::BVHSurfaceCurveRecord> + ;
 #pragma link C++ class std::vector < o2::cad::BVHSurfaceRecord> + ;

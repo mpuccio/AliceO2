@@ -23,6 +23,7 @@
 #include "../src/BoundedSurface.h"
 
 #include "TFile.h"
+#include "TBufferFile.h"
 #include "TGeoBBox.h"
 #include "TGeoBoolNode.h"
 #include "TGeoCompositeShape.h"
@@ -1094,6 +1095,106 @@ BOOST_AUTO_TEST_CASE(BSplineSamplingIsNotFooledBySymmetry)
   std::vector<Vec2> straightSamples;
   straight.bsplineSampleInto(straightSamples);
   BOOST_CHECK(static_cast<int>(straightSamples.size()) >= spanCount + 1);
+}
+
+BOOST_AUTO_TEST_CASE(BezierSurfaceRayAndReferencedRootRoundTrip)
+{
+  o2::cad::BVHBezierGrid grid;
+  grid.degreeU = 2;
+  grid.degreeV = 1;
+  grid.knotsU = grid.knotsV = {0., 1.};
+  grid.poles = {0., 0., 1., 0., 1., 1., 0.5, 0., 1.5, 0.5, 1., 1.5, 1., 0., 1., 1., 1., 1.};
+  o2::cad::O2BVHSurfaceSolid shape("bezier_test");
+  BOOST_REQUIRE(shape.AddBezierSurface(grid, {}, false));
+  grid.reference = 0;
+  std::fill(grid.poles.begin(), grid.poles.end(), 0.);
+  BOOST_REQUIRE(shape.AddBezierSurface(grid, {3., 0., 0.5}, false));
+  shape.CloseShape(false);
+
+  TBufferFile bytes(TBuffer::kWrite);
+  bytes.WriteObject(&shape);
+  TBufferFile input(TBuffer::kRead, bytes.Length(), bytes.Buffer(), false);
+  std::unique_ptr<o2::cad::O2BVHSurfaceSolid> loaded(
+    static_cast<o2::cad::O2BVHSurfaceSolid*>(input.ReadObjectAny(o2::cad::O2BVHSurfaceSolid::Class())));
+  BOOST_REQUIRE(loaded);
+  BOOST_CHECK_EQUAL(loaded->GetNsurfaces(), 2);
+  const double down[] = {0., 0., -1.};
+  const double aboveFirst[] = {0.5, 0.5, 2.};
+  const double aboveSecond[] = {3.5, 0.5, 2.};
+  BOOST_CHECK_SMALL(loaded->DistFromOutside(aboveFirst, down, 3) - 0.75, 1.e-9);
+  BOOST_CHECK_SMALL(loaded->DistFromOutside(aboveSecond, down, 3) - 0.25, 1.e-9);
+  BOOST_CHECK_LE(loaded->Safety(aboveFirst, false), 0.75);
+  BOOST_CHECK_GT(loaded->Safety(aboveFirst, false), 0.6);
+  const double outside[] = {2., 0.5, 2.};
+  BOOST_CHECK_EQUAL(loaded->DistFromOutside(outside, down, 3), TGeoShape::Big());
+}
+
+BOOST_AUTO_TEST_CASE(RationalBezierRootRoundTrip)
+{
+  o2::cad::BVHBezierGrid grid;
+  grid.degreeU = 2;
+  grid.degreeV = 1;
+  grid.knotsU = grid.knotsV = {0., 1.};
+  grid.poles = {1., 0., 0., 1., 0., 1., 1., 1., 0., 1., 1., 1., 0., 1., 0., 0., 1., 1.};
+  const double weight = std::sqrt(0.5);
+  grid.weights = {1., 1., weight, weight, 1., 1.};
+  o2::cad::O2BVHSurfaceSolid shape("rational_quarter_cylinder");
+  BOOST_REQUIRE(shape.AddBezierSurface(grid, {}, false));
+  shape.CloseShape(false);
+
+  TBufferFile bytes(TBuffer::kWrite);
+  bytes.WriteObject(&shape);
+  TBufferFile input(TBuffer::kRead, bytes.Length(), bytes.Buffer(), false);
+  std::unique_ptr<o2::cad::O2BVHSurfaceSolid> loaded(
+    static_cast<o2::cad::O2BVHSurfaceSolid*>(input.ReadObjectAny(o2::cad::O2BVHSurfaceSolid::Class())));
+  BOOST_REQUIRE(loaded);
+  BOOST_REQUIRE_EQUAL(loaded->GetNsurfaces(), 1);
+  const double from[] = {2., 2., 0.5};
+  const double direction[] = {-weight, -weight, 0.};
+  const double expected = std::sqrt(8.) - 1.;
+  BOOST_CHECK_SMALL(shape.DistFromOutside(from, direction, 3) - expected, 1.e-9);
+  BOOST_CHECK_SMALL(loaded->DistFromOutside(from, direction, 3) - expected, 1.e-9);
+}
+
+BOOST_AUTO_TEST_CASE(BezierCapacityIntegratesNarrowTrimHoles)
+{
+  using Edge = o2::cad::O2BVHSurfaceSolid::PlanarBoundaryCurve;
+  o2::cad::BVHBezierGrid grid;
+  grid.degreeU = 2;
+  grid.degreeV = 1;
+  grid.knotsU = {0., 0.5, 1.};
+  grid.knotsV = {0., 0.25, 1.};
+  // S(u,v) = (u, v, 2 + 2u^2), represented in each span's local basis.
+  for (std::size_t i = 1; i < grid.knotsU.size(); ++i) {
+    const double a = grid.knotsU[i - 1], b = grid.knotsU[i];
+    const std::array<double, 3> u{a, (a + b) / 2., b};
+    const std::array<double, 3> z{2. + 2. * a * a, 2. + 2. * a * b, 2. + 2. * b * b};
+    for (std::size_t j = 1; j < grid.knotsV.size(); ++j) {
+      for (std::size_t k = 0; k < u.size(); ++k) {
+        for (double v : {grid.knotsV[j - 1], grid.knotsV[j]}) {
+          grid.poles.insert(grid.poles.end(), {u[k], v, z[k]});
+        }
+      }
+    }
+  }
+
+  const std::vector<Edge> outer{Edge::makeLine({0., 0.}, {1., 0.}),
+                               Edge::makeLine({1., 0.}, {1., 1.}),
+                               Edge::makeLine({1., 1.}, {0., 1.}),
+                               Edge::makeLine({0., 1.}, {0., 0.})};
+  constexpr double radius = .006;
+  // The second hole straddles the U knot. The coarse interior rule misses both holes.
+  const std::vector<std::vector<Edge>> holes{
+    {Edge::makeArc({.25, .5}, radius, 0., surf::kTwoPi)},
+    {Edge::makeArc({.5, .37}, radius, 0., surf::kTwoPi)}};
+  o2::cad::O2BVHSurfaceSolid shape("narrow_bezier_holes");
+  BOOST_REQUIRE(shape.AddBezierSurface(grid, {}, false, outer, holes));
+  const auto holeFlux = [](double centerU) {
+    return surf::kPi * radius * radius * (2. - 2. * (centerU * centerU + radius * radius / 4.)) / 3.;
+  };
+  // S dot (S_u cross S_v) = 2 - 2u^2.
+  const double expected = 4. / 9. - holeFlux(.25) - holeFlux(.5);
+  BOOST_CHECK_SMALL(shape.Capacity() - expected, 1.e-10);
 }
 
 BOOST_AUTO_TEST_CASE(CurvedPlanarDiskKernels)
@@ -3864,6 +3965,40 @@ BOOST_AUTO_TEST_CASE(ContainsReshootsThroughSurfaceGaps)
       BOOST_CHECK_EQUAL(gapped.Contains(point.data()), gapped.Contains_Loop(point.data()));
     }
   }
+}
+
+BOOST_AUTO_TEST_CASE(ContainsReshootsNearTolerancedCapJoin)
+{
+  // Preserve the IRIS shell witness and the local cylinder/cap geometry
+  // needed to reproduce the false exit without an external STEP or ROOT file.
+  constexpr double inner = 1.235;
+  constexpr double outer = 1.255;
+  constexpr double end = 13.75;
+  SurfaceSolid shell("tolerancedCapJoin");
+  shell.SetModelTolerance(1.e-5);
+  for (const auto radius : {inner, outer}) {
+    BOOST_REQUIRE(shell.AddCylindricalSurface({0., 0., 0.}, {1., 0., 0.}, {0., 1., 0.},
+                                            radius, 0., end, 0., surf::kTwoPi, radius == inner));
+  }
+  BOOST_REQUIRE(addDiskSurface(shell, {0., 0., 0.}, {0., 0., 1.}, {0., 1., 0.}, outer, inner));
+  BOOST_REQUIRE(addDiskSurface(shell, {end, 0., 0.}, {0., 1., 0.}, {0., 0., 1.}, outer, inner - 9.e-6));
+  shell.CloseShape(false);
+  BOOST_REQUIRE(shell.IsNavigable());
+
+  const Point3D witness{13.500000000000002, 0.20076190966215227, 0.6705913703574857};
+  const auto direction = unitDirection(1., 1.41421356237, 1.73205080757);
+  // The raw ray crosses the cap's small overhang without entering the cylinder.
+  std::vector<SurfaceSolid::ContainsCrossing> bvh, loop;
+  shell.DescribeContainsCrossings(witness, direction, bvh, loop);
+  BOOST_REQUIRE_EQUAL(bvh.size(), 1u);
+  BOOST_REQUIRE_EQUAL(loop.size(), 1u);
+  BOOST_CHECK_GT(bvh.front().normalAlignment, 0.);
+  BOOST_CHECK(!shell.Contains(witness.data()));
+  BOOST_CHECK(!shell.Contains_Loop(witness.data()));
+
+  const Point3D material{13.5, 1.245, 0.};
+  BOOST_CHECK(shell.Contains(material.data()));
+  BOOST_CHECK(shell.Contains_Loop(material.data()));
 }
 
 namespace

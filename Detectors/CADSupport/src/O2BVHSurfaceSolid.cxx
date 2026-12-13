@@ -14,6 +14,7 @@
 #include "CADSupport/O2BVHSurfaceSolid.h"
 
 #include "BoundedSurface.h"
+#include "BezierBoundedSurface.h"
 
 // the third-party BVH headers plus extra kernels, shared with O2Tessellated
 #include "bvh2_third_party.h"
@@ -629,32 +630,39 @@ struct O2BVHSurfaceSolid::Impl {
     return nearestCrossingInHits<wantEntering>(collectedLoopHits, rayDirection, grazedFirst);
   }
 
-  /// Parity of the ray's crossings with the surface set, through the BVH or the loop; \a ambiguous reports a trim-band tie-break.
-  bool parityAlong(const Vec3& point, const Vec3& direction, bool useBVH, bool* ambiguous = nullptr) const
+  /// Parity of the ray's crossings through the surface set; \a ambiguous also reports hits close to a CAD join.
+  bool parityAlong(const Vec3& point, const Vec3& direction, bool useBVH, bool* ambiguous = nullptr,
+                   double modelTolerance = 0.) const
   {
     // reused across calls so containment allocates nothing on the hot path; the capacity is paid
     // once per thread. Distinct from the distance queries' buffers, which are their own.
     static thread_local std::vector<RayHit> parityHits;
     parityHits.clear();
+    if (ambiguous != nullptr) {
+      *ambiguous = false;
+    }
+    const auto collect = [&](const BoundedSurface& surface) {
+      const auto first = parityHits.size();
+      surface.appendContainmentIntersections(point, direction, kRayTolerance, TGeoShape::Big(), parityHits,
+                                             modelTolerance, ambiguous);
+      if (ambiguous != nullptr && !*ambiguous) {
+        *ambiguous = std::any_of(parityHits.begin() + first, parityHits.end(),
+                                 [](const RayHit& hit) { return hit.onTrimBoundary; });
+      }
+    };
     if (useBVH) {
-      visitRayCandidates(point, direction, [&](const BoundedSurface& surface) {
-        surface.appendIntersections(point, direction, kRayTolerance, TGeoShape::Big(), parityHits);
-      });
+      visitRayCandidates(point, direction, collect);
     } else {
       for (const auto& surface : surfaces) {
-        surface->appendIntersections(point, direction, kRayTolerance, TGeoShape::Big(), parityHits);
+        collect(*surface);
       }
-    }
-    if (ambiguous != nullptr) {
-      *ambiguous = std::any_of(parityHits.begin(), parityHits.end(),
-                               [](const RayHit& hit) { return hit.onTrimBoundary; });
     }
     return oddCrossingParity(parityHits, direction);
   }
 
   /// Containment by majority vote over reshootDirections() for a solid that is not a closed 2-manifold; stops at a majority.
   /// \a allTiedOnBoundary reports that no direction's parity rested on the geometry alone.
-  bool containsByVote(const Vec3& point, bool useBVH, bool* allTiedOnBoundary = nullptr) const
+  bool containsByVote(const Vec3& point, bool useBVH, double modelTolerance, bool* allTiedOnBoundary = nullptr) const
   {
     constexpr int kMajority = 3; // of the five directions
     int inside = 0;              // shots whose parity rests on no trim-boundary tie-break
@@ -663,7 +671,7 @@ struct O2BVHSurfaceSolid::Impl {
     int outsideOnBoundary = 0;
     for (const auto& direction : reshootDirections()) {
       bool ambiguous = false;
-      const bool answer = parityAlong(point, direction, useBVH, &ambiguous);
+      const bool answer = parityAlong(point, direction, useBVH, &ambiguous, modelTolerance);
       if (ambiguous) {
         answer ? ++insideOnBoundary : ++outsideOnBoundary;
       } else {
@@ -725,7 +733,8 @@ struct O2BVHSurfaceSolid::Impl {
     double bestDistanceSq = std::numeric_limits<double>::infinity();
     size_t bestIndex = surfaces.size();
     for (size_t index = 0; index < surfaces.size(); ++index) {
-      const double patchDistanceSq = surfaces[index]->distanceSqToPatch(point);
+      const double patchDistanceSq = closestIndex ? surfaces[index]->distanceSqToPatch(point)
+                                                 : surfaces[index]->safetySq(point);
       if (patchDistanceSq < bestDistanceSq) {
         bestDistanceSq = patchDistanceSq;
         bestIndex = index;
@@ -782,7 +791,8 @@ struct O2BVHSurfaceSolid::Impl {
             continue;
           }
           ++candidates;
-          const double patchDistanceSq = surfaces[surfaceIndex]->distanceSqToPatch(point);
+          const double patchDistanceSq = TrackIndex ? surfaces[surfaceIndex]->distanceSqToPatch(point)
+                                                   : surfaces[surfaceIndex]->safetySq(point);
           if (patchDistanceSq < bestDistanceSq) {
             bestDistanceSq = patchDistanceSq;
             bestIndex = surfaceIndex;
@@ -850,6 +860,8 @@ int BVHSurfaceRecord::expectedScalarCount(int recordKind)
   switch (recordKind) {
     case PlanarPolygon:
     case CurvedPlanar:
+    case Bezier:
+    case RationalBezier:
       return 0;
     case Cylindrical: // radius, heightMin, heightMax, phiStart, phiSweep
     case Spherical:   // radius, thetaMin, thetaMax, phiStart, phiSweep
@@ -952,6 +964,54 @@ std::vector<std::vector<Curve2D>> makeCurveWires(
   return loops;
 }
 } // namespace
+
+bool O2BVHSurfaceSolid::AddBezierSurface(const BVHBezierGrid& grid, const Point3D& shift, bool reversed,
+                                        const std::vector<PlanarBoundaryCurve>& outerTrim,
+                                        const std::vector<std::vector<PlanarBoundaryCurve>>& innerTrims)
+{
+  if (fImpl->refuseIfDefined(*this, "AddBezierSurface")) {
+    return false;
+  }
+  BVHBezierGrid expanded = grid;
+  if (grid.reference != -1) {
+    if (grid.reference < 0 || static_cast<size_t>(grid.reference) >= fRecords.size()) {
+      Error("AddBezierSurface", "Invalid earlier face reference");
+      return false;
+    }
+    const auto& prior = fRecords[grid.reference];
+    const auto& absolute = prior.bezier;
+    if ((prior.kind != BVHSurfaceRecord::Bezier && prior.kind != BVHSurfaceRecord::RationalBezier) ||
+        absolute.reference != -1 ||
+        absolute.degreeU != grid.degreeU || absolute.degreeV != grid.degreeV ||
+        absolute.knotsU.size() != grid.knotsU.size() || absolute.knotsV.size() != grid.knotsV.size() ||
+        absolute.poles.size() != grid.poles.size() || grid.poles.size() % 3 != 0) {
+      Error("AddBezierSurface", "Referenced face has an incompatible control net");
+      return false;
+    }
+    for (size_t i = 0; i < expanded.poles.size(); ++i) {
+      expanded.poles[i] += absolute.poles[i] + shift[i % 3];
+    }
+  }
+  const auto build = [&](auto surface) -> std::unique_ptr<BoundedSurface> {
+    if (!surface->initialize(expanded, reversed, makeCurveWire(outerTrim), makeCurveWires(innerTrims),
+                             wireJoinToleranceFor(fModelTolerance), expanded.weights)) {
+      return nullptr;
+    }
+    return surface;
+  };
+  const bool rational = !grid.weights.empty();
+  auto surface = rational ? build(std::make_unique<RationalBezierBoundedSurface>())
+                          : build(std::make_unique<BezierBoundedSurface>());
+  if (!surface) {
+    Error("AddBezierSurface", "Invalid Bézier grid or parametric trim");
+    return false;
+  }
+  const auto kind = rational ? BVHSurfaceRecord::RationalBezier : BVHSurfaceRecord::Bezier;
+  auto record = makeRecord(kind, shift, {}, {}, {}, reversed, !outerTrim.empty());
+  record.bezier = grid;
+  storeCurveWires(record, outerTrim, innerTrims);
+  return fImpl->commit(std::move(surface), std::move(record), fRecords);
+}
 
 bool O2BVHSurfaceSolid::AddCurvedPlanarSurface(const Point3D& origin, const Point3D& axisU, const Point3D& axisV,
                                                const std::vector<PlanarBoundaryCurve>& outerWire,
@@ -1878,19 +1938,17 @@ bool O2BVHSurfaceSolid::Contains_Loop(const Double_t* point) const
 
 bool O2BVHSurfaceSolid::containsByParity(const Double_t* point, bool useBVH) const
 {
-  // Reliable solid: one parity shot, unless it rests on a trim-band tie-break; otherwise a 5-direction vote.
+  // Reliable solid: one parity shot unless it passes through an uncertain seam.
   const Vec3 testPoint = makeVec3(point);
   if (fImpl->reliable) {
     bool ambiguous = false;
-    const bool answer = fImpl->parityAlong(testPoint, kContainsTestDirection, useBVH, &ambiguous);
+    const bool answer = fImpl->parityAlong(testPoint, kContainsTestDirection, useBVH, &ambiguous, fModelTolerance);
     if (!ambiguous) {
       return answer;
     }
-    // This shot crossed a patch within its own trim accuracy, so its parity rests on a tie-break
-    // rather than on the geometry. Re-aim: the sliver belongs to the ray, not to the point.
-    return fImpl->containsByVote(testPoint, useBVH);
+    // A neighboring trim can miss or duplicate a crossing within the model tolerance.
   }
-  return fImpl->containsByVote(testPoint, useBVH);
+  return fImpl->containsByVote(testPoint, useBVH, fModelTolerance);
 }
 
 void O2BVHSurfaceSolid::DescribeContainsCrossings(const Point3D& point,
@@ -2155,6 +2213,11 @@ bool O2BVHSurfaceSolid::RebuildFromRecords()
             static_cast<int>(recordIndex), record.kind, static_cast<int>(record.scalars.size()), expectedScalars);
       return discard();
     }
+    if ((record.kind == BVHSurfaceRecord::RationalBezier) != !record.bezier.weights.empty()) {
+      Error("RebuildFromRecords", "Shape %s: surface record %d has inconsistent Bézier weights", GetName(),
+            static_cast<int>(recordIndex));
+      return discard();
+    }
 
     const Point3D origin = makePoint3D(record.origin);
     const Point3D axisA = makePoint3D(record.axisA);
@@ -2180,6 +2243,10 @@ bool O2BVHSurfaceSolid::RebuildFromRecords()
           break;
         case BVHSurfaceRecord::CurvedPlanar:
           added = AddCurvedPlanarSurface(origin, axisA, axisB, outerWire, innerWires);
+          break;
+        case BVHSurfaceRecord::Bezier:
+        case BVHSurfaceRecord::RationalBezier:
+          added = AddBezierSurface(record.bezier, origin, record.innerWall, outerWire, innerWires);
           break;
         case BVHSurfaceRecord::Cylindrical:
           added = record.trimmed ? AddCylindricalSurface(origin, axisA, axisB, s[0], s[1], s[2], s[3], s[4],
