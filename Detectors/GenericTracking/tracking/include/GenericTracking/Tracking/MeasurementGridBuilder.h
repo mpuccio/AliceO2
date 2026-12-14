@@ -113,7 +113,7 @@ template <DetectorLayout Det>
   double v[3] = {rot[1], rot[4], rot[7]}; // local axis 1
   if (const auto& spec = geometry.specOf(chip); spec.curved()) {
     // In the cylinder's frame: across (-sin a, cos a, 0), along (0, 0, 1).
-    const double angle = loc0 / spec.radius;
+    const double angle = spec.normalAngle(loc0);
     const double across[3] = {-std::sin(angle), std::cos(angle), 0.};
     for (std::int32_t axis = 0; axis < 3; ++axis) {
       u[axis] = (rot[(3 * axis) + 0] * across[0]) + (rot[(3 * axis) + 1] * across[1]);

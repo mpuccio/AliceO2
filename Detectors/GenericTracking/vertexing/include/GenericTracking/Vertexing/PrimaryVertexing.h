@@ -138,7 +138,7 @@ template <DetectorLayout Det>
     for (auto i = first; i < last; ++i) {
       const auto& track = tracks[i];
       const auto chain = references.subspan(trackOffsets[i], trackOffsets[i + 1] - trackOffsets[i]);
-      if (track.status != PropagationStatus::kOk || track.state.surface >= static_cast<SensorID>(Det::nSensors) ||
+      if (track.status != PropagationStatus::kOk || track.state.surface >= geometry.sensorCount() ||
           !reachesVertexDetector(geometry, frame, chain, minLayers)) {
         continue;
       }

@@ -2924,9 +2924,6 @@ class MeasurementSinkTask : public Task
     // lost pairs and the tracks found incomplete, and the QA's outward legs.
     if (mUseMC) {
       mHits = openHits<Det>(ic.options().get<std::string>("mc-hits"), kAlice3Tracker ? ic.options().get<std::string>("mc-ft3-hits") : "");
-      if (mHits) {
-        mHitIndex.emplace(*mHits);
-      }
     }
     if (mUseMC) {
       const auto contextFile = o2::utils::Str::concat_string(o2::utils::Str::rectifyDirectory(ic.options().get<std::string>("input-dir")), ic.options().get<std::string>("collision-context"));
@@ -2966,7 +2963,7 @@ class MeasurementSinkTask : public Task
     mOutwardMomenta = ic.options().get<bool>("outward-momenta");
     // The truth studies (TruthStudies.h), with MC and its hits.
     if (const auto studies = ic.options().get<std::string>("truth-study"); !studies.empty()) {
-      if (!mUseMC || !mHitIndex) {
+      if (!mUseMC || !mHits) {
         LOGP(fatal, "--truth-study needs the MC truth and its hits");
       }
       std::vector<TruthStudySpec> specs;
@@ -3042,6 +3039,10 @@ class MeasurementSinkTask : public Task
     if (mInterface.configureFor(*mConditions, input.shipped)) {
       observeTracker();
     }
+    if (mHits && !mHitIndex) {
+      // FT3's hit chip offset comes from the geometry loaded with this timeframe.
+      mHitIndex.emplace(*mHits);
+    }
     const auto& columns = input.columns;
     const auto offsets = input.offsets;
 
@@ -3071,7 +3072,7 @@ class MeasurementSinkTask : public Task
         if (row != offsets[bucket]) {
           bucketsValid &= view[row - 1U].timePS <= measurement.timePS;
         }
-        if (measurement.surface >= static_cast<SensorID>(Det::nSensors)) {
+        if (measurement.surface >= sensors.sensors().size()) {
           bucketsValid = false;
           continue;
         }

@@ -78,6 +78,7 @@ namespace
 
 /// The trace's settings, all but the field's Bz the options' (their defaults in `run`).
 struct Options {
+  std::string trkGeometry;
   std::string detector;
   double beamSpotZ;
   double beamSpotHalfRange;
@@ -374,6 +375,7 @@ template <DetectorLayout Det>
 std::int32_t runFor(const Options& options)
 {
   // A layout's extents are its loaded geometry's, on the ITS as well as on the MFT.
+  o2::gtrk::alice::setTRKGeometry(options.trkGeometry);
   o2::base::GeometryManager::loadGeometry(options.geometry);
   const auto geometry = workflow::makeGeometry<Det>();
   std::vector<DiscCoverage> coverage;
@@ -390,10 +392,11 @@ std::int32_t run(std::int32_t argc, char** argv)
 {
   Options options;
   bpo::options_description description("Trace a detector's layer links");
-  description.add_options()                                                                                      //
-    ("help,h", "this message")                                                                                   //
-    ("detector,d", bpo::value(&options.detector)->required(), "ITS, ITS3, MFT, TRKFT3 or TRKFT3TOF")             //
-    ("beam-spot-z", bpo::value(&options.beamSpotZ)->default_value(0.), "centre of the traced vertex range [cm]") //
+  description.add_options()                                                                                          //
+    ("help,h", "this message")                                                                                       //
+    ("trk-geometry", bpo::value(&options.trkGeometry)->default_value("legacy"), o2::gtrk::alice::kTRKGeometryOption) //
+    ("detector,d", bpo::value(&options.detector)->required(), "ITS, ITS3, MFT, TRKFT3 or TRKFT3TOF")                 //
+    ("beam-spot-z", bpo::value(&options.beamSpotZ)->default_value(0.), "centre of the traced vertex range [cm]")     //
     ("beam-spot-range", bpo::value(&options.beamSpotHalfRange)->default_value(18.),
      "half-width of the traced vertex range [cm]; 3 sigma of a 6 cm spot by default") //
     ("min-pt", bpo::value(&options.minPtGeV)->default_value(0.1),

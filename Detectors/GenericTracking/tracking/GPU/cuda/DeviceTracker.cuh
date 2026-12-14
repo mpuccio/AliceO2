@@ -808,6 +808,7 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
       return StageStatus::kOutOfMemory;
     }
     uploadObject(geometry, mGeometry, mStream);
+    mSensorCount = geometry.sensorCount();
     // The iterations' material is the tracking geometry's (`material()`): on
     // the device, the same place in the device's copy.
     const auto offset = reinterpret_cast<const char*>(&geometry.material()) - reinterpret_cast<const char*>(&geometry);
@@ -1165,7 +1166,7 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
         return StageStatus::kComplete;
       }
       constexpr Index kSlots = match::kInactiveCount<Det>;
-      constexpr auto kSensors = static_cast<Index>(Det::nSensors);
+      const auto sensors = mSensorCount;
       auto scratch = mArena.scope(ArenaEnd::kScratch);
       const auto rows = static_cast<Index>(mUsed.size());
       // The free rows of the inactive layers per sensor, by box start.
@@ -1182,21 +1183,21 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
       DeviceSpan<Index> begin;
       DeviceColumns<TrackRecord::template RecordT> all;
       DeviceSpan<match::Choice> choices;
-      if (!keys.allocate(mArena, freeCount, ArenaEnd::kScratch) || !sortedKeys.allocate(mArena, freeCount, ArenaEnd::kScratch) || !sortedRows.allocate(mArena, freeCount, ArenaEnd::kScratch) || !starts.allocate(mArena, freeCount, ArenaEnd::kScratch) || !begin.allocate(mArena, std::size_t{kSensors} + 1U, ArenaEnd::kScratch) ||
+      if (!keys.allocate(mArena, freeCount, ArenaEnd::kScratch) || !sortedKeys.allocate(mArena, freeCount, ArenaEnd::kScratch) || !sortedRows.allocate(mArena, freeCount, ArenaEnd::kScratch) || !starts.allocate(mArena, freeCount, ArenaEnd::kScratch) || !begin.allocate(mArena, std::size_t{sensors} + 1U, ArenaEnd::kScratch) ||
           !all.allocate(mArena, trackCount, ArenaEnd::kScratch) || !choices.allocate(mArena, std::size_t{trackCount} * kSlots, ArenaEnd::kScratch)) {
         return StageStatus::kOutOfMemory;
       }
       if (freeCount == 0U) {
-        mRuntime->fill(begin.data(), std::uint8_t{0U}, (std::size_t{kSensors} + 1U) * sizeof(Index), mStream);
+        mRuntime->fill(begin.data(), std::uint8_t{0U}, (std::size_t{sensors} + 1U) * sizeof(Index), mStream);
       } else {
         algorithms::forEach(*mRuntime, mStream, freeCount, tracker_detail::SensorTimeKeys<Det>{.frame = std::as_const(mFrame).data(), .listed = std::as_const(freeRows).data(), .keys = keys.data()});
         status = algorithms::sortPairs(*mRuntime, mArena, mStream, std::as_const(keys).data(), sortedKeys.data(), std::as_const(freeRows).data(), sortedRows.data(), freeCount, 64);
         if (status != StageStatus::kComplete) {
           return status;
         }
-        algorithms::forEach(*mRuntime, mStream, freeCount, tracker_detail::SensorBegins{.keys = std::as_const(sortedKeys).data(), .count = freeCount, .sensors = kSensors, .starts = starts.data(), .begin = begin.data()});
+        algorithms::forEach(*mRuntime, mStream, freeCount, tracker_detail::SensorBegins{.keys = std::as_const(sortedKeys).data(), .count = freeCount, .sensors = sensors, .starts = starts.data(), .begin = begin.data()});
       }
-      const match::SensorRows table{.begin = std::as_const(begin).data(), .rows = std::as_const(sortedRows).data(), .startPS = std::as_const(starts).data(), .sensors = kSensors};
+      const match::SensorRows table{.begin = std::as_const(begin).data(), .rows = std::as_const(sortedRows).data(), .startPS = std::as_const(starts).data(), .sensors = sensors};
       // Each track's choices.
       mTrackChunks.gather(all, mStream);
       const auto view = std::as_const(all).view();
@@ -2705,6 +2706,7 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
   DeviceSpan<IterationParameters<Det>> mParameters;
   std::vector<IterationParameters<Det>> mHostParameters; ///< the same, for the values the host reads
   DeviceObject<TrackingGeometry<Det>> mGeometry;
+  SensorID mSensorCount = 0;
   DeviceSpan<SensorCellLayer> mCellLayers; ///< the sensors by place, for the outward follow
   DeviceSpan<std::uint32_t> mCellOffsets;
   DeviceSpan<std::uint32_t> mCellSensors;

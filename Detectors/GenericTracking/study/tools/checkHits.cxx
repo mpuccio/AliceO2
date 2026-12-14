@@ -28,6 +28,7 @@
 #include "GenericTracking/Detectors/TRKFT3.h"
 #include "GenericTracking/Alice/Placement.h"
 #include "GenericTracking/Workflow/GeometryProvider.h"
+#include "GenericTracking/WorkflowTRK/TRK.h"
 #include "GenericTracking/Study/Alice/Hits.h"
 #include "GenericTracking/Tools/SensorFrame.h"
 
@@ -124,10 +125,12 @@ std::int32_t run(std::int32_t argc, char** argv)
 {
   std::string geometry;
   std::string detector;
+  std::string trkGeometry;
   std::string hits;
   std::string ft3Hits;
   bpo::options_description description("Check that the MC hits of the ITS, MFT or ALICE 3 TRK lie on their chips' silicon");
   description.add_options()                                                                                    //
+    ("trk-geometry", bpo::value(&trkGeometry)->default_value("legacy"), alice::kTRKGeometryOption)             //
     ("help,h", "this message")                                                                                 //
     ("geometry,g", bpo::value(&geometry)->default_value("o2sim_geometry-aligned.root"), "o2sim geometry file") //
     ("detector,d", bpo::value(&detector)->default_value("ITS"), "ITS, MFT or TRKFT3")                          //
@@ -137,6 +140,7 @@ std::int32_t run(std::int32_t argc, char** argv)
   if (const auto exit = parseCommandLine(argc, argv, description, vm)) {
     return *exit;
   }
+  alice::setTRKGeometry(trkGeometry);
   o2::base::GeometryManager::loadGeometry(geometry);
   return forLayout<detectors::ITS, detectors::MFT, detectors::TRKFT3>(detector, [&]<DetectorLayout Det>() { return runFor<Det>(hits, std::same_as<Det, detectors::TRKFT3> ? ft3Hits : std::string{}); });
 }

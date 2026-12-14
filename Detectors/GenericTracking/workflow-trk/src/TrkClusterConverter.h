@@ -99,7 +99,7 @@ class TrkClusterConverterTask : public o2::framework::Task
     o2::base::GRPGeomHelper::instance().checkUpdates(pc);
     // Dictionary coordinates use the VD segmentation's petal count, which
     // GeometryTGeo derives from the loaded geometry in this device's process.
-    o2::trk::GeometryTGeo::Instance();
+    const auto firstDiscSensor = alice::trkSensorCount();
     TrkDictionaryConditions::checkUpdates(pc);
     const auto& timing = pc.services().get<o2::framework::TimingInfo>();
     std::vector<Cluster> clusters;
@@ -118,7 +118,7 @@ class TrkClusterConverterTask : public o2::framework::Task
           return alice::trkLocalClusters(std::span{compact.data(), compact.size()}, patternBytes, *mDictionaries.trk());
         }
         const auto compact = pc.inputs().get<gsl::span<o2::trkft3::FT3Cluster>>(std::format("compclusters_{}", layer));
-        return alice::ft3LocalClusters(std::span{compact.data(), compact.size()}, patternBytes, *mDictionaries.ft3());
+        return alice::ft3LocalClusters(std::span{compact.data(), compact.size()}, patternBytes, *mDictionaries.ft3(), firstDiscSensor);
       }();
       const std::span<const o2::trkft3::ROFRecord> frames{rofs.data(), rofs.size()};
       // The TRK's and FT3's sensor volume is the active matrix: our origin is
@@ -191,7 +191,7 @@ class TrkClusterConverterTask : public o2::framework::Task
     const auto tof = pc.inputs().get<gsl::span<o2::iotof::Cluster>>("tofclusters");
     std::vector<std::uint32_t> kept;
     alice::TOFSkipped skipped;
-    const auto converted = alice::tofClusters(std::span{tof.data(), tof.size()}, *mTOFFrame, tfFirstOrbit, o2::raw::HBFUtils::Instance().getNOrbitsPerTF(), kept, skipped);
+    const auto converted = alice::tofClusters(std::span{tof.data(), tof.size()}, *mTOFFrame, tfFirstOrbit, o2::raw::HBFUtils::Instance().getNOrbitsPerTF(), kept, skipped, alice::trkFT3SensorCount());
     if (skipped.total() != 0 || skipped.clamped != 0) {
       LOGP(warn, "TRKFT3TOF: of {} TOF clusters {} left out (no chip {}, time in its crossing {}, pattern {}, outside the timeframe {}), {} boxes started at the timeframe's start", tof.size(), skipped.total(), skipped.chip, skipped.time, skipped.pattern, skipped.outside, skipped.clamped);
     }

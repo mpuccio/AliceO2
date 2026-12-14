@@ -62,6 +62,7 @@ static std::int32_t run(std::int32_t argc, char** argv)
   Options options;
   bpo::options_description description("Track a dumped tracking input");
   description.add_options()                                                                                                                                                       //
+    ("trk-geometry", bpo::value(&options.trkGeometry)->default_value("legacy"), alice::kTRKGeometryOption)                                                                        //
     ("help,h", "this message")                                                                                                                                                    //
     ("detector,d", bpo::value(&options.detector)->required(), "its, its3, mft, trk or trktof: the ITS, ITS3, the MFT, ALICE 3's barrel on O2's clusters, or with its TOF layers") //
     ("ccdb-url", bpo::value(&options.ccdbUrl)->default_value(o2::base::NameConf::getCCDBServer()),
@@ -340,6 +341,7 @@ static std::int32_t run(std::int32_t argc, char** argv)
     o2::conf::ConfigurableParam::updateFromFile(configuration, "TF3DigitizerParam");
   }
   // The conditions' CCDB: TrackBench.h reads the geometry and the material LUT from it too.
+  alice::setTRKGeometry(options.trkGeometry);
   o2::ccdb::BasicCCDBManager::instance().setURL(options.ccdbUrl);
   double bz = 0.;
   if (options.detector == "trk" || options.detector == "trktof") {

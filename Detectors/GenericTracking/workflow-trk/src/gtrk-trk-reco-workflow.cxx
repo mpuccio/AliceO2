@@ -45,6 +45,7 @@
 #include "GenericTracking/Workflow/PrimaryVertexerSpec.h"
 #include "GenericTracking/Workflow/RecoWorkflow.h"
 #include "GenericTracking/Workflow/SecondaryVertexerSpec.h"
+#include "GenericTracking/WorkflowTRK/TRK.h"
 
 #include "CommonUtils/ConfigurableParam.h"
 #include "Framework/CallbacksPolicy.h"
@@ -60,6 +61,7 @@ void customize(std::vector<o2::framework::CallbacksPolicy>& policies) { o2::raw:
 void customize(std::vector<o2::framework::ConfigParamSpec>& workflowOptions)
 {
   o2::gtrk::workflow::addRecoOptions(workflowOptions);
+  workflowOptions.push_back(ConfigParamSpec{"trk-geometry", VariantType::String, "legacy", {o2::gtrk::alice::kTRKGeometryOption}});
   workflowOptions.push_back(ConfigParamSpec{"detector", VariantType::String, "trk", {"trk or trktof: the TRKFT3 layout, or TRKFT3TOF with the IOTOF's layers"}});
   workflowOptions.push_back(ConfigParamSpec{"primary-vertexing", VariantType::Bool, false, {"the primary vertexer after the tracker: primary vertices from the tracks and their time boxes"}});
   workflowOptions.push_back(ConfigParamSpec{"secondary-vertexing", VariantType::Bool, false, {"the secondary vertexer after the primary vertexer: the decays of its channels (V0s, cascades) among the tracks"}});
@@ -80,6 +82,7 @@ WorkflowSpec defineDataProcessing(const ConfigContext& context)
 {
   o2::conf::ConfigurableParam::updateFromString(context.options().get<std::string>("configKeyValues"));
 
+  o2::gtrk::alice::setTRKGeometry(context.options().get<std::string>("trk-geometry"));
   const bool useMC = !context.options().get<bool>("disable-mc");
   const auto detector = context.options().get<std::string>("detector");
   if (detector != "trk" && detector != "trktof") {

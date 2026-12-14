@@ -164,7 +164,7 @@ class MeasurementProducerTask : public o2::framework::Task
       return;
     }
     for (const auto& cluster : clusters) {
-      if (cluster.chipID >= static_cast<SensorID>(Det::nSensors)) {
+      if (cluster.chipID >= mGeometry->sensors().size()) {
         LOGP(fatal, "chip {} is outside {}", cluster.chipID, Det::name);
         return;
       }

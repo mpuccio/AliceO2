@@ -14,6 +14,7 @@
 #include "GenericTracking/Detectors/TRKFT3.h"
 #include "GenericTracking/Detectors/TRKFT3TOF.h"
 #include "GenericTracking/Tracking/TrackLabel.h"
+#include "GenericTracking/WorkflowTRK/TRK.h"
 
 #include "DataFormatsTRKFT3/Hit.h"
 #include "ITSMFTSimulation/Hit.h"
@@ -117,10 +118,10 @@ const std::vector<HitSegment>& HitFile::event(std::int32_t event)
       case Chips::kTRK:
         readSegments<o2::trkft3::Hit>(*mTree, "TRKHit", mEvents);
         if (mDiscTree != nullptr) {
-          readSegments<o2::trkft3::Hit>(*mDiscTree, "FT3Hit", mEvents, static_cast<std::uint32_t>(detectors::TRKFT3::kFirstDiscSensor));
+          readSegments<o2::trkft3::Hit>(*mDiscTree, "FT3Hit", mEvents, alice::trkSensorCount());
         }
         if (mTOFTree != nullptr) {
-          readSegments<o2::itsmft::Hit>(*mTOFTree, "TF3Hit", mEvents, static_cast<std::uint32_t>(detectors::TRKFT3TOF::kFirstTOFSensor));
+          readSegments<o2::itsmft::Hit>(*mTOFTree, "TF3Hit", mEvents, alice::trkFT3SensorCount());
         }
         break;
     }

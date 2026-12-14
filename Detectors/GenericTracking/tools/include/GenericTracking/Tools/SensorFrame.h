@@ -20,6 +20,7 @@
 #include "GenericTracking/Base/LayerSpec.h"
 #include "GenericTracking/Base/Sensor.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace o2::gtrk::tools
@@ -46,7 +47,19 @@ inline void frameToUnrolled(const SensorSpec& spec, const double frame[3], doubl
     unrolled[2] = frame[2];
     return;
   }
-  unrolled[0] = spec.radius * std::atan2(frame[1], frame[0]);
+  const double phi = std::atan2(frame[1], frame[0]);
+  if (spec.folded()) {
+    const double angle = std::clamp(phi, -spec.arcHalfAngle, spec.arcHalfAngle);
+    const double sinAngle = std::sin(angle);
+    const double cosAngle = std::cos(angle);
+    const double across = (-sinAngle * frame[0]) + (cosAngle * frame[1]);
+    const double depth = (cosAngle * frame[0]) + (sinAngle * frame[1]) - spec.radius;
+    unrolled[0] = spec.arcCentre + spec.radius * angle + across;
+    unrolled[1] = frame[2];
+    unrolled[2] = depth;
+    return;
+  }
+  unrolled[0] = spec.radius * phi;
   unrolled[1] = frame[2];
   unrolled[2] = std::hypot(frame[0], frame[1]) - spec.radius;
 }

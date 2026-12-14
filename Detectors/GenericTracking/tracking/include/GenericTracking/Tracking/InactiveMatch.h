@@ -245,7 +245,7 @@ class InactiveMatch
         const auto& measurements = frame.measurements();
         const auto rowCount = static_cast<std::uint32_t>(used.size());
         // The free rows of the inactive layers per sensor, by box start.
-        constexpr auto sensors = static_cast<std::uint32_t>(Det::nSensors);
+        const auto sensors = geometry.sensorCount();
         const match::FreeInactive<Det> isFree{.frame = &frame, .geometry = &geometry, .used = used.data()};
         std::uint32_t freeRows = 0U;
         for (std::uint32_t row = 0; row < rowCount; ++row) {

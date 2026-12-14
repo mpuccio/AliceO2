@@ -50,6 +50,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace o2::trkft3
@@ -64,6 +65,14 @@ namespace o2::gtrk::alice
 using TrkDictionary = o2::trkft3::TopologyDictionary<o2::detectors::DetID::TRK>;
 using Ft3Dictionary = o2::trkft3::TopologyDictionary<o2::detectors::DetID::FT3>;
 
+/// Select the TRK geometry dialect for this process before loading its geometry.
+void setTRKGeometry(std::string_view option);
+inline constexpr char kTRKGeometryOption[] = "TRK vertex detector geometry: legacy (four petals) or cad (IRIS)";
+/// Validate the loaded geometry and return its actual number of TRK chips.
+[[nodiscard]] std::uint32_t trkSensorCount();
+/// The TOF's chip offset in a combined TRK/FT3/IOTOF layout.
+[[nodiscard]] std::uint32_t trkFT3SensorCount();
+
 /// Every TRK cluster's local position, in order, reading its pattern as it
 /// goes, in our sensor's frame -- O2's x and z, and on the VD the flat x,
 /// which is our unrolled x, not curved --
@@ -75,8 +84,8 @@ using Ft3Dictionary = o2::trkft3::TopologyDictionary<o2::detectors::DetID::FT3>;
 [[nodiscard]] std::vector<LocalCluster> trkLocalClusters(std::span<const o2::trkft3::TRKCluster> clusters, std::span<const std::uint8_t> patterns, const TrkDictionary& dictionary);
 
 /// The same for FT3's clusters, ML/OT's chip (sub-detector 2), each chip
-/// numbered as our sensor: TRKFT3::kFirstDiscSensor plus FT3's chip ID.
-[[nodiscard]] std::vector<LocalCluster> ft3LocalClusters(std::span<const o2::trkft3::FT3Cluster> clusters, std::span<const std::uint8_t> patterns, const Ft3Dictionary& dictionary);
+/// numbered as our sensor: the loaded TRK chip count plus FT3's chip ID.
+[[nodiscard]] std::vector<LocalCluster> ft3LocalClusters(std::span<const o2::trkft3::FT3Cluster> clusters, std::span<const std::uint8_t> patterns, const Ft3Dictionary& dictionary, std::uint32_t firstSensor);
 
 /// Our layers' measurement depths [cm] (Geometry::measurementDepth), barrel
 /// then discs: each dictionary layer's response depth, O2's local y, in our

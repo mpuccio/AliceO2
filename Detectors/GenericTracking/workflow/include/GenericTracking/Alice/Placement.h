@@ -81,6 +81,10 @@ template <DetectorLayout Det>
 }
 
 #ifdef ENABLE_UPGRADES
+/// TRKFT3's vertex sensors from the loaded CAD geometry when selected.
+template <>
+[[nodiscard]] std::array<SensorSpec, Detector<detectors::TRKFT3>::nLayers> placeSpecs<detectors::TRKFT3>();
+
 /// TRKFT3TOF's TOF layers' sensor from O2's IOTOF parameters at run time
 /// (TRKTOF.cxx).
 template <>
@@ -97,8 +101,12 @@ template <DetectorLayout Det>
 [[nodiscard]] std::vector<Sensor> placeChecked()
 {
   auto sensors = placeChips<Det>();
-  if (sensors.size() != static_cast<std::size_t>(Det::nSensors)) {
-    throw std::runtime_error(std::string{Det::name} + ": " + std::to_string(sensors.size()) + " chips in the geometry, " + std::to_string(Det::nSensors) + " in the layout");
+  if constexpr (Detector<Det>::sensorCapacity == Det::nSensors) {
+    if (sensors.size() != static_cast<std::size_t>(Det::nSensors)) {
+      throw std::runtime_error(std::string{Det::name} + ": " + std::to_string(sensors.size()) + " chips in the geometry, " + std::to_string(Det::nSensors) + " in the layout");
+    }
+  } else if (sensors.size() > static_cast<std::size_t>(Detector<Det>::sensorCapacity)) {
+    throw std::runtime_error(std::string{Det::name} + ": sensor count exceeds the layout's capacity");
   }
   std::vector<std::int32_t> counts(static_cast<std::size_t>(Detector<Det>::nLayers), 0);
   for (const auto& sensor : sensors) {
@@ -109,7 +117,7 @@ template <DetectorLayout Det>
   }
   for (std::size_t layer = 0; layer < counts.size(); ++layer) {
     const std::int32_t stated = Detector<Det>::sensorCount(static_cast<LayerID>(layer));
-    if (counts[layer] != stated) {
+    if (!Detector<Det>::variableSensorCount(static_cast<LayerID>(layer)) && counts[layer] != stated) {
       throw std::runtime_error(std::string{Det::name} + ": layer " + std::to_string(layer) + " has " + std::to_string(counts[layer]) + " chips in the geometry, " + std::to_string(stated) + " in the layout");
     }
   }

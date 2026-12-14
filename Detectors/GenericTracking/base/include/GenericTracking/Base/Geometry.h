@@ -18,8 +18,8 @@
 /// them. So is each layer's sensor shape: the layout's own by default, O2's
 /// runtime parameters where O2 holds it there (`alice::placeSpecs`).
 ///
-/// The array extent is Det::nSensors, a compile-time constant, so the whole
-/// geometry is one contiguous fixed-size block.
+/// The sensor array has a fixed capacity. A layout with variable chip counts
+/// records the active size from placement.
 ///
 /// Everything here is double.  See Sensor.h for why, and for where the float
 /// view the tracking wants gets built instead.
@@ -63,9 +63,14 @@ class Geometry
     }
     mSpecs = layoutSpecs();
     std::ranges::copy(specs, mSpecs.begin());
-    if (sensors.size() != static_cast<std::size_t>(Det::nSensors)) {
-      throw std::invalid_argument("placed geometry: sensor count differs from the layout's");
+    if constexpr (Detector<Det>::sensorCapacity == Det::nSensors) {
+      if (sensors.size() != static_cast<std::size_t>(Det::nSensors)) {
+        throw std::invalid_argument("placed geometry: sensor count differs from the layout's");
+      }
+    } else if (sensors.size() > static_cast<std::size_t>(Detector<Det>::sensorCapacity)) {
+      throw std::invalid_argument("placed geometry: sensor count exceeds the layout's capacity");
     }
+    mSensorCount = static_cast<SensorID>(sensors.size());
     if (!depths.empty() && depths.size() != static_cast<std::size_t>(Detector<Det>::nLayers)) {
       throw std::invalid_argument("placed geometry: measurement depths for another number of layers");
     }
@@ -79,7 +84,7 @@ class Geometry
   }
 
   [[nodiscard]] const Sensor& sensor(SensorID id) const { return mSensors[id]; }
-  [[nodiscard]] const std::array<Sensor, Det::nSensors>& sensors() const { return mSensors; }
+  [[nodiscard]] std::span<const Sensor> sensors() const { return {mSensors.data(), mSensorCount}; }
 
   /// Where layer \a layer's measurements lie in its sensors' silicon: the
   /// unrolled z of the plane whose crossing a cluster's position follows
@@ -111,7 +116,8 @@ class Geometry
   [[nodiscard]] const SensorSpec& specOf(SensorID id) const { return mSpecs[mSensors[id].layer]; }
 
  private:
-  std::array<Sensor, Det::nSensors> mSensors{};
+  std::array<Sensor, Detector<Det>::sensorCapacity> mSensors{};
+  SensorID mSensorCount = 0;
   std::array<SensorSpec, Detector<Det>::nLayers> mSpecs{};
   std::array<double, Detector<Det>::nLayers> mDepths{}; ///< [cm]
 };

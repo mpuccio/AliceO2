@@ -115,6 +115,7 @@ using Controller = Tracker<Det>;
 // Read once per run: its order follows the command line, not the padding.
 struct Options { // NOLINT(clang-analyzer-optin.performance.Padding)
   std::string detector;
+  std::string trkGeometry;
   std::string input;
   std::string truth;
   std::string config;
@@ -1632,7 +1633,11 @@ std::vector<LayerID> rowLayers(const study::TrackingInput& input, const Geometry
 {
   std::vector<LayerID> layers(input.columns.surface.size());
   for (std::uint32_t row = 0; row < layers.size(); ++row) {
-    layers[row] = detector.sensor(input.columns.surface[row]).layer;
+    const auto surface = input.columns.surface[row];
+    if (surface >= detector.sensors().size()) {
+      throw std::invalid_argument("the dump names a chip outside the loaded geometry");
+    }
+    layers[row] = detector.sensor(surface).layer;
   }
   return layers;
 }

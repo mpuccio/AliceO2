@@ -68,7 +68,7 @@ template <DetectorLayout Det>
 /// One particle's crossing of one chip, in the global frame [cm, GeV].
 struct HitSegment {
   std::int32_t track = -1; ///< MC track ID within its event
-  std::uint32_t chip = 0U; ///< our sensor ID: O2's chip ID; FT3's after TRK's (TRKFT3::kFirstDiscSensor), the TOF's after those (TRKFT3TOF::kFirstTOFSensor)
+  std::uint32_t chip = 0U; ///< our sensor ID: O2's chip ID; FT3's after the loaded TRK chips, the TOF's after those
   Vec3D start{};
   Vec3D end{};
   Vec3D momentum{}; ///< at the start

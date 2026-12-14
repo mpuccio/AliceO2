@@ -30,6 +30,7 @@
 
 #include "TrkClusterConverter.h"
 
+#include "CADSupport/IrisBoundedVacuum.h"
 #include "CommonConstants/LHCConstants.h"
 #include "DataFormatsTRKFT3/Cluster.h"
 #include "DetectorsRaw/HBFUtils.h"
@@ -48,13 +49,13 @@
 #include "TRKBase/AlmiraParam.h"
 #include "TRKBase/AlmiraSignal.h"
 #include "TRKBase/GeometryTGeo.h"
-#include "TRKBase/SegmentationChip.h"
 #include "TRKBase/Specs.h"
 #include "TRKReconstruction/TopologyDictionary.h"
 
 #include <gsl/span>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -67,6 +68,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -78,8 +80,8 @@ namespace
 
 // TRKFT3.h restates O2's TRK sensors; here they are held to O2's, to the bit.
 namespace specs = o2::trk::constants;
-// Our VD sensors are four petals (`trkft3::vdWidth`); O2 takes the petal
-// count from the loaded geometry, so `placeChips` holds the widths to O2's.
+// The legacy VD uses the reference four-petal geometry. The CAD VD gets its
+// readout dimensions from the loaded geometry.
 static_assert(detectors::trkft3::kVDRadius == specs::VD::petal::layer::radii);
 static_assert(detectors::trkft3::kVDPetalGap == specs::VD::petal::layer::gaps);
 static_assert(exactlyEqual(detectors::trkft3::kVDLength, specs::VD::petal::layer::length));
@@ -91,7 +93,42 @@ static_assert(exactlyEqual(detectors::trkft3::kChipLength, specs::moduleMLOT::ch
 static_assert(exactlyEqual(detectors::trkft3::kChipThickness, specs::moduleMLOT::silicon::thickness));
 static_assert(exactlyEqual(detectors::trkft3::kChipPitch, specs::moduleMLOT::chip::pitchX) && exactlyEqual(detectors::trkft3::kChipPitch, specs::moduleMLOT::chip::pitchZ));
 
+enum class TRKGeometry : std::uint8_t { Legacy,
+                                        CAD };
+TRKGeometry gTRKGeometry = TRKGeometry::Legacy;
+
 } // namespace
+
+void setTRKGeometry(std::string_view option)
+{
+  if (option == "legacy") {
+    gTRKGeometry = TRKGeometry::Legacy;
+  } else if (option == "cad") {
+    gTRKGeometry = TRKGeometry::CAD;
+    // The custom vacuum shape must be registered before ROOT reads the file.
+    IrisBoundedVacuum::Class();
+  } else {
+    throw std::invalid_argument(std::format("--trk-geometry {}: expected legacy or cad", option));
+  }
+}
+
+std::uint32_t trkSensorCount()
+{
+  const auto& trk = *o2::trk::GeometryTGeo::Instance();
+  const bool cad = trk.hasCADVDSensors();
+  if (cad != (gTRKGeometry == TRKGeometry::CAD)) {
+    throw std::runtime_error(std::format("TRK geometry is {}; select --trk-geometry {}", cad ? "CAD IRIS" : "legacy", cad ? "cad" : "legacy"));
+  }
+  if (!cad && trk.extractNumberOfPetalsVD() != 4) {
+    throw std::runtime_error("legacy TRK geometry requires four VD petals");
+  }
+  return static_cast<std::uint32_t>(trk.getNumberOfChips());
+}
+
+std::uint32_t trkFT3SensorCount()
+{
+  return trkSensorCount() + static_cast<std::uint32_t>(o2::ft3::GeometryTGeo::Instance()->getNumberOfChips());
+}
 
 template <>
 std::vector<Sensor> placeChips<detectors::TRKFT3>()
@@ -102,28 +139,65 @@ std::vector<Sensor> placeChips<detectors::TRKFT3>()
   // barrel's.
   auto& trk = *o2::trk::GeometryTGeo::Instance();
   auto& ft3 = *o2::ft3::GeometryTGeo::Instance();
-  trk.fillMatrixCache(o2::math_utils::bit2Mask(o2::math_utils::TransformType::L2G));
-  ft3.fillMatrixCache(o2::math_utils::bit2Mask(o2::math_utils::TransformType::L2G));
-  // O2's VD widths follow the loaded geometry's petal count; ours are four petals'.
-  for (std::uint32_t vdLayer = 0; vdLayer < detectors::trkft3::kVDRadius.size(); ++vdLayer) {
-    const auto layer = static_cast<std::int32_t>(vdLayer);
-    const float width = o2::trk::SegmentationChip::getWidthVD(layer);
-    if (!exactlyEqual(static_cast<float>(detectors::trkft3::vdWidth(layer)), width)) {
-      throw std::runtime_error(std::format("VD layer {}: the geometry's sensors are {} cm wide, ours (four petals) {} cm", layer, width, detectors::trkft3::vdWidth(layer)));
+  const std::int32_t discCount = ft3.getNumberOfLayers();
+  if (discCount != Detector<detectors::TRKFT3>::nDiscLayers) {
+    throw std::runtime_error("FT3 geometry has a different number of discs than the tracking layout");
+  }
+  for (std::int32_t disc = 0; disc < discCount; ++disc) {
+    if (ft3.getChipIdxStave(ft3.getStaveIdxDisc(disc)) == ft3.getChipIdxStave(ft3.getStaveIdxDisc(disc + 1))) {
+      throw std::runtime_error(std::format("FT3 geometry has no chips on disc {}", disc));
     }
   }
+  trk.fillMatrixCache(o2::math_utils::bit2Mask(o2::math_utils::TransformType::L2G));
+  ft3.fillMatrixCache(o2::math_utils::bit2Mask(o2::math_utils::TransformType::L2G));
   std::vector<Sensor> sensors;
-  sensors.reserve(static_cast<std::size_t>(trk.getNumberOfChips()) + static_cast<std::size_t>(ft3.getNumberOfChips()));
+  sensors.reserve(trkFT3SensorCount());
+  const auto vdChipsPerLayer = trk.extractNumberOfPetalsVD() * trk.getNumberOfChipsPerVDLayerAndPetal();
+  std::array<std::int32_t, detectors::trkft3::kVDRadius.size()> vdCounts{};
   for (std::int32_t chip = 0; chip < trk.getNumberOfChips(); ++chip) {
     const auto& l2g = trk.getMatrixL2G(chip);
     const std::int32_t layer = trk.getLayerTRK(chip);
-    sensors.push_back(trk.getSubDetID(chip) == 0 ? curvedSensor(l2g, layer, 0.) : flatSensor(l2g, layer, 0.));
+    if (trk.getSubDetID(chip) == 0) {
+      if (layer < 0 || layer >= static_cast<std::int32_t>(vdCounts.size())) {
+        throw std::runtime_error(std::format("unsupported TRK vertex sensor {} on layer {}", chip, layer));
+      }
+      ++vdCounts[static_cast<std::uint32_t>(layer)];
+      sensors.push_back(curvedSensor(l2g, layer, 0.));
+    } else {
+      sensors.push_back(flatSensor(l2g, layer, 0.));
+    }
+  }
+  if (!std::ranges::all_of(vdCounts, [vdChipsPerLayer](auto count) { return count == vdChipsPerLayer; })) {
+    throw std::runtime_error("TRK vertex sensor counts disagree with O2's VD topology");
   }
   const std::int32_t firstDiscLayer = Detector<detectors::TRKFT3>::nBarrelLayers;
   for (std::int32_t chip = 0; chip < ft3.getNumberOfChips(); ++chip) {
     sensors.push_back(flatSensor(ft3.getMatrixL2G(chip), firstDiscLayer + ft3.getLayer(chip), 0.));
   }
   return sensors;
+}
+
+template <>
+std::array<SensorSpec, Detector<detectors::TRKFT3>::nLayers> placeSpecs<detectors::TRKFT3>()
+{
+  auto specs = Geometry<detectors::TRKFT3>::layoutSpecs();
+  if (gTRKGeometry == TRKGeometry::CAD) {
+    const auto& trk = *o2::trk::GeometryTGeo::Instance();
+    for (std::uint32_t layer = 0; layer < detectors::trkft3::kVDRadius.size(); ++layer) {
+      const auto dims = trk.getCADVDSensorDimensions(static_cast<std::int32_t>(layer));
+      auto& spec = specs[layer];
+      spec.halfX = 0.5 * dims.width();
+      spec.halfY = 0.5 * dims.length;
+      spec.halfThickness = 0.5 * dims.thickness;
+      spec.radius = dims.radius;
+      if (dims.leftWing > 0. || dims.rightWing > 0.) {
+        spec.shape = ShapeType::kFoldedCylinder;
+        spec.arcHalfAngle = dims.halfAngle;
+        spec.arcCentre = 0.5 * (dims.leftWing - dims.rightWing);
+      }
+    }
+  }
+  return specs;
 }
 
 namespace
@@ -183,7 +257,7 @@ std::vector<LocalCluster> alice3LocalClusters(std::span<const ClusterType> clust
 
 std::vector<LocalCluster> trkLocalClusters(std::span<const o2::trkft3::TRKCluster> clusters, std::span<const std::uint8_t> patterns, const TrkDictionary& dictionary) { return alice3LocalClusters(clusters, patterns, dictionary, 0U, {0, 1}); }
 
-std::vector<LocalCluster> ft3LocalClusters(std::span<const o2::trkft3::FT3Cluster> clusters, std::span<const std::uint8_t> patterns, const Ft3Dictionary& dictionary) { return alice3LocalClusters(clusters, patterns, dictionary, static_cast<std::uint32_t>(detectors::TRKFT3::kFirstDiscSensor), {2}); }
+std::vector<LocalCluster> ft3LocalClusters(std::span<const o2::trkft3::FT3Cluster> clusters, std::span<const std::uint8_t> patterns, const Ft3Dictionary& dictionary, std::uint32_t firstSensor) { return alice3LocalClusters(clusters, patterns, dictionary, firstSensor, {2}); }
 
 std::vector<double> measurementDepthsCM(const TrkDictionary& trk, const Ft3Dictionary& ft3)
 {

@@ -96,12 +96,15 @@ double nearestRadius(const std::array<Vec3D, 8>& points)
 SensorExtent curvedExtentOf(const Sensor& sensor, const SensorSpec& spec)
 {
   // The sensor's local z axis is column 2 of the local -> global rotation.
-  if (!exactlyEqual(sensor.rot[2], 0.) || !exactlyEqual(sensor.rot[5], 0.) || !exactlyEqual(std::abs(sensor.rot[8]), 1.)) {
+  // Composed TGeo rotations can leave roundoff in the transverse entries.
+  constexpr double axisTolerance = 8. * std::numeric_limits<double>::epsilon();
+  if (!(std::abs(sensor.rot[2]) <= axisTolerance && std::abs(sensor.rot[5]) <= axisTolerance &&
+        std::abs(std::abs(sensor.rot[8]) - 1.) <= axisTolerance)) {
     throw std::runtime_error(std::format("a curved sensor of layer {} whose axis is not the beam's", sensor.layer));
   }
   const double rhoMin = spec.radius + spec.surfaceMin();
   const double rhoMax = spec.radius + spec.surfaceMax();
-  const double halfAngle = spec.halfX / spec.radius;
+  const double halfAngle = spec.folded() ? spec.arcHalfAngle : spec.halfX / spec.radius;
   const Vec2D c{sensor.trans[0], sensor.trans[1]};
   // A transverse direction of the sensor's frame, in the global one.
   const auto direction = [&](double angle) {
@@ -129,6 +132,25 @@ SensorExtent curvedExtentOf(const Sensor& sensor, const SensorSpec& spec)
     const double z = (sensor.rot[8] * y) + sensor.trans[2];
     extent.zMin = std::min(extent.zMin, z);
     extent.zMax = std::max(extent.zMax, z);
+  }
+  if (spec.folded()) {
+    for (const double sign : {-1., 1.}) {
+      const double join = spec.arcCentre + sign * spec.radius * halfAngle;
+      std::array<Vec3D, 8> wing{};
+      std::uint32_t corner = 0;
+      for (const double x : {join, sign * spec.halfX}) {
+        for (const double y : {-spec.halfY, spec.halfY}) {
+          for (const double depth : {spec.surfaceMin(), spec.surfaceMax()}) {
+            double local[3];
+            spec.unrolledToFrame(x, y, depth, local);
+            auto& point = wing[corner++];
+            sensor.toGlobal(local, point.data());
+            extent.rMax = std::max(extent.rMax, std::hypot(point[0], point[1]));
+          }
+        }
+      }
+      extent.rMin = std::min(extent.rMin, nearestRadius(wing));
+    }
   }
   return extent;
 }

@@ -208,7 +208,7 @@ BOOST_AUTO_TEST_CASE(ATOFClusterIsItsPixelsAndTheCrossingEndingAtItsTime)
   };
   std::vector<std::uint32_t> kept;
   alice::TOFSkipped skipped;
-  const auto ours = alice::tofClusters(clusters, frame, kFirstOrbit, kOrbits, kept, skipped);
+  const auto ours = alice::tofClusters(clusters, frame, kFirstOrbit, kOrbits, kept, skipped, TOFLayout::kFirstTOFSensor);
   BOOST_REQUIRE(ours.size() == 4U);
   // In box-start order: the box started at the timeframe's start first.
   BOOST_TEST(kept == (std::vector<std::uint32_t>{6, 7, 0, 1}), boost::test_tools::per_element());

@@ -68,13 +68,13 @@ struct TOFSkipped {
 };
 
 /// Every usable cluster of \a clusters as ours, in its box's start order
-/// (stable), and its index in \a clusters into \a kept: sensor `TRKFT3TOF::kFirstTOFSensor` plus its
+/// (stable), and its index in \a clusters into \a kept: sensor \a firstSensor plus its
 /// chip, its position and errors in \a frame, its time box [t - 1 BC, t] in
 /// the timeframe starting at orbit \a tfFirstOrbit of \a orbitsPerTimeframe
 /// orbits, moved into the timeframe where it reaches past one of its ends
 /// (counted). A cluster on no chip, with a time outside its bunch crossing or
 /// without a usable pattern is left out and counted in \a skipped.
-[[nodiscard]] std::vector<Cluster> tofClusters(std::span<const o2::iotof::Cluster> clusters, const TOFPixelFrame& frame, std::uint32_t tfFirstOrbit, std::int32_t orbitsPerTimeframe, std::vector<std::uint32_t>& kept, TOFSkipped& skipped);
+[[nodiscard]] std::vector<Cluster> tofClusters(std::span<const o2::iotof::Cluster> clusters, const TOFPixelFrame& frame, std::uint32_t tfFirstOrbit, std::int32_t orbitsPerTimeframe, std::vector<std::uint32_t>& kept, TOFSkipped& skipped, std::uint32_t firstSensor);
 
 /// TRKFT3TOF's readout frames: TRKFT3's (\a trk, `trkFrameTiming`) on its
 /// layers, one bunch crossing from BC 0 on the TOF's.

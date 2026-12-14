@@ -19,7 +19,7 @@
 /// `discLayers` members, then the layer envelopes the tracking would
 /// measure from these placements (Base/LayerEnvelopes.h), for information:
 /// where the chips sit is run-time data and nothing compiled holds it.
-/// Then it checks the compiled counts against the
+/// Then it checks the fixed chip counts against the
 /// placements, which is what fails after an O2 geometry change until the table
 /// is pasted again.
 ///
@@ -37,7 +37,10 @@
 #include "GenericTracking/Detectors/MFT.h"
 #include "GenericTracking/Detectors/TRKFT3.h"
 #include "GenericTracking/Alice/Placement.h"
+#include "GenericTracking/Tracking/TrackingSurface.h"
 #include "GenericTracking/WorkflowITS3/Clusters.h"
+#include "GenericTracking/WorkflowTRK/TRK.h"
+#include "GenericTracking/Tools/Material.h"
 
 #include "DetectorsBase/GeometryManager.h"
 #include "FT3Base/GeometryTGeo.h"
@@ -58,6 +61,7 @@
 #include <format>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -108,34 +112,59 @@ double distanceFrom(const Sensor& sensor, const double frame[3], const o2::math_
 /// Our sensors against O2's TRK and FT3: pixel centres placed by O2's
 /// segmentation and L2G matrix -- through `flatToCurved` on the VD -- and by
 /// our sensor. Returns the largest distance [cm].
-double checkTRKPixels(std::span<const Sensor> sensors)
+double checkTRKPixels(const Geometry<detectors::TRKFT3>& geometryPlaced)
 {
   using Segmentation = o2::trk::SegmentationChip;
   auto& geometry = *o2::trk::GeometryTGeo::Instance();
   auto& ft3 = *o2::ft3::GeometryTGeo::Instance();
-  constexpr auto kFirstDisc = static_cast<std::uint32_t>(detectors::TRKFT3::kFirstDiscSensor);
+  const auto firstDisc = alice::trkSensorCount();
+  const auto sensors = geometryPlaced.sensors();
+  const auto tracking = std::make_unique<TrackingGeometry<detectors::TRKFT3>>(geometryPlaced);
   double worst = 0.;
   for (std::uint32_t chip = 0; chip < sensors.size(); ++chip) {
-    const bool disc = chip >= kFirstDisc;
-    const auto id = static_cast<std::int32_t>(disc ? chip - kFirstDisc : chip); // O2's chip ID
+    const bool disc = chip >= firstDisc;
+    const auto id = static_cast<std::int32_t>(disc ? chip - firstDisc : chip); // O2's chip ID
     const std::int32_t subDet = disc ? ft3.getSubDetID(id) : geometry.getSubDetID(id);
     const std::int32_t layer = disc ? ft3.getLayer(id) : geometry.getLayer(id); // within the sub-detector
-    const auto& spec = Detector<detectors::TRKFT3>::sensor(sensors[chip].layer);
+    const auto& spec = geometryPlaced.specOf(chip);
     const std::int32_t nRows = subDet == 0 ? Segmentation::getNRowsVD(layer) : o2::trk::constants::moduleMLOT::chip::nRows;
-    const std::int32_t nCols = subDet == 0 ? o2::trk::constants::VD::petal::layer::nCols : o2::trk::constants::moduleMLOT::chip::nCols;
+    const std::int32_t nCols = subDet == 0 ? Segmentation::getNColsVD(layer) : o2::trk::constants::moduleMLOT::chip::nCols;
+    const auto compare = [&](float xRow, float zCol) {
+      o2::math_utils::Point3D<double> o2Local{static_cast<double>(xRow), 0., static_cast<double>(zCol)};
+      if (subDet == 0) {
+        const auto curved = Segmentation::flatToCurved(layer, xRow, 0.F);
+        o2Local.SetCoordinates(static_cast<double>(curved.X()), static_cast<double>(curved.Y()), static_cast<double>(zCol));
+      }
+      const auto expected = disc ? ft3.getMatrixL2G(id)(o2Local) : geometry.getMatrixL2G(id)(o2Local);
+      double frame[3];
+      spec.unrolledToFrame(static_cast<double>(xRow), static_cast<double>(zCol), 0., frame);
+      double error = distanceFrom(sensors[chip], frame, expected);
+      if (spec.folded()) {
+        struct Measurement {
+          SensorID surface;
+          Scalar loc0;
+        };
+        const auto plane = tracking->planeOf(Measurement{.surface = chip, .loc0 = xRow});
+        double fitted[3];
+        surfaceToGlobal(plane, static_cast<double>(xRow), static_cast<double>(zCol), fitted);
+        error = std::max(error, std::hypot(fitted[0] - expected.X(), fitted[1] - expected.Y(), fitted[2] - expected.Z()));
+      }
+      return error;
+    };
     worst = std::max(worst, worstPixel(nRows, nCols, [&](std::int32_t row, std::int32_t col) {
                        float xRow = 0.F;
                        float zCol = 0.F;
                        Segmentation::detectorToLocalUnchecked(row, col, xRow, zCol, subDet, layer, -1);
-                       o2::math_utils::Point3D<double> o2Local{static_cast<double>(xRow), 0., static_cast<double>(zCol)};
-                       if (subDet == 0) {
-                         const auto curved = Segmentation::flatToCurved(layer, xRow, 0.F);
-                         o2Local.SetCoordinates(static_cast<double>(curved.X()), static_cast<double>(curved.Y()), static_cast<double>(zCol));
-                       }
-                       double frame[3];
-                       spec.unrolledToFrame(static_cast<double>(xRow), static_cast<double>(zCol), 0., frame);
-                       return distanceFrom(sensors[chip], frame, disc ? ft3.getMatrixL2G(id)(o2Local) : geometry.getMatrixL2G(id)(o2Local));
+                       return compare(xRow, zCol);
                      }));
+    if (spec.folded()) {
+      for (const double sign : {-1., 1.}) {
+        const double seam = spec.arcCentre + sign * spec.radius * spec.arcHalfAngle;
+        for (const double step : {-spec.pitchX, 0., spec.pitchX}) {
+          worst = std::max(worst, compare(static_cast<float>(seam + step), 0.F));
+        }
+      }
+    }
   }
   return worst;
 }
@@ -467,7 +496,13 @@ template <DetectorLayout Det>
 std::int32_t runFor(const std::string& file)
 {
   const auto sensors = alice::placeChips<Det>();
-  constexpr auto specs = Geometry<Det>::layoutSpecs();
+  const auto specs = [&] {
+    if constexpr (std::same_as<Det, detectors::TRKFT3>) {
+      return alice::placeSpecs<Det>();
+    } else {
+      return Geometry<Det>::layoutSpecs();
+    }
+  }();
   const auto measured = measureEnvelopes(sensors, specs, Detector<Det>::nBarrelLayers, kEnvelopeResolution);
   std::vector<std::int32_t> counts(measured.size(), 0);
   for (const auto& sensor : sensors) {
@@ -503,17 +538,23 @@ std::int32_t runFor(const std::string& file)
   std::int32_t status = 0;
   for (std::uint32_t layer = 0; layer < measured.size(); ++layer) {
     const std::int32_t stated = Detector<Det>::sensorCount(static_cast<LayerID>(layer));
-    if (stated != counts[layer]) {
+    if (!Detector<Det>::variableSensorCount(static_cast<LayerID>(layer)) && stated != counts[layer]) {
       std::cout << std::format("\ncompiled {} layer {}: {} chips, the geometry has {}", Det::name, layer, stated, counts[layer]);
       status = 1;
     }
   }
-  std::cout << std::format("\ncompiled {} table {}\n", Det::name, status == 0 ? "has every chip" : "is stale: paste the table above");
+  std::cout << std::format("\ncompiled {} table {}\n", Det::name, status == 0 ? "matches the fixed chip counts" : "is stale: paste the table above");
   if (status != 0) {
     return status;
   }
   if constexpr (std::same_as<Det, detectors::TRKFT3> || std::same_as<Det, detectors::ITS3>) {
-    const double worst = std::same_as<Det, detectors::TRKFT3> ? checkTRKPixels(sensors) : checkITS3Pixels(sensors);
+    const double worst = [&] {
+      if constexpr (std::same_as<Det, detectors::TRKFT3>) {
+        return checkTRKPixels(*std::make_unique<Geometry<Det>>(sensors, std::span<const double>{}, specs));
+      } else {
+        return checkITS3Pixels(sensors);
+      }
+    }();
     std::cout << std::format("\npixel centres, ours against O2's segmentation and L2G: at most {:.3e} um apart\n", worst * 1e4);
     // O2's segmentation works in float: a few nm at these radii.
     status = worst < 1e-5 ? 0 : 1;
@@ -525,8 +566,10 @@ std::int32_t run(std::int32_t argc, char** argv)
 {
   std::string file;
   std::string detector;
+  std::string trkGeometry;
   bpo::options_description description("Measure the ITS, ITS3, MFT or ALICE 3 TRK layer table from an o2sim geometry");
   description.add_options()                                                                                //
+    ("trk-geometry", bpo::value(&trkGeometry)->default_value("legacy"), alice::kTRKGeometryOption)         //
     ("help,h", "this message")                                                                             //
     ("geometry,g", bpo::value(&file)->default_value("o2sim_geometry-aligned.root"), "o2sim geometry file") //
     ("detector,d", bpo::value(&detector)->default_value("ITS"), "ITS, ITS3, MFT or TRKFT3");
@@ -534,6 +577,7 @@ std::int32_t run(std::int32_t argc, char** argv)
   if (const auto exit = parseCommandLine(argc, argv, description, vm)) {
     return *exit;
   }
+  alice::setTRKGeometry(trkGeometry);
   o2::base::GeometryManager::loadGeometry(file);
   return forLayout<detectors::ITS, detectors::ITS3, detectors::MFT, detectors::TRKFT3>(detector, [&]<DetectorLayout Det>() { return runFor<Det>(file); });
 }

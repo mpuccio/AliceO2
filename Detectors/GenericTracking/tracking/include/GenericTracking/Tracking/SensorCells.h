@@ -225,7 +225,7 @@ class SensorCells
   };
 
   /// The footprint of \a surface, a sensor of a barrel layer when \a barrel.
-  [[nodiscard]] static Footprint footprint(const TrackingSurface& surface, bool barrel)
+  [[nodiscard]] static Footprint footprint(const TrackingSurface& surface, bool barrel, FoldedArc fold = {})
   {
     std::vector<Vec3D> points;
     const auto add = [&](const Vec3D& point) { points.push_back(point); };
@@ -234,12 +234,20 @@ class SensorCells
       // measurement depth, and the middle of each long edge.
       const auto halfX = static_cast<double>(surface.bounds.halfX);
       for (const double u : {-halfX, 0., halfX}) {
-        const double angle = u / static_cast<double>(surface.radius);
+        const double radius = static_cast<double>(surface.radius);
+        const double centre = static_cast<double>(fold.centre);
+        const double halfAngle = static_cast<double>(fold.halfAngle);
+        const double angle = halfAngle > 0. ? std::clamp((u - centre) / radius, -halfAngle, halfAngle) : u / radius;
+        const double tangent = halfAngle > 0. ? u - std::clamp(u, centre - radius * halfAngle, centre + radius * halfAngle) : 0.;
         for (const double v : {-static_cast<double>(surface.bounds.halfY), static_cast<double>(surface.bounds.halfY)}) {
           Vec3D point{};
           for (std::uint32_t i = 0; i < 3; ++i) {
             const double radial = (std::cos(angle) * static_cast<double>(surface.axis0[i])) + (std::sin(angle) * static_cast<double>(surface.axis1[i]));
             point[i] = static_cast<double>(surface.origin[i]) + (static_cast<double>(surface.radius + surface.depth) * radial) + (v * static_cast<double>(surface.normal[i]));
+            if (halfAngle > 0.) {
+              const double along = -std::sin(angle) * static_cast<double>(surface.axis0[i]) + std::cos(angle) * static_cast<double>(surface.axis1[i]);
+              point[i] += tangent * along;
+            }
           }
           add(point);
         }
@@ -295,7 +303,7 @@ class SensorCells
     const auto& surfaces = geometry.surfaces();
     std::vector<Footprint> footprints(surfaces.size());
     for (std::uint32_t id = 0; id < surfaces.size(); ++id) {
-      footprints[id] = footprint(surfaces[id], Detector<Det>::isBarrelLayer(surfaces[id].layer));
+      footprints[id] = footprint(surfaces[id], Detector<Det>::isBarrelLayer(surfaces[id].layer), geometry.foldedArc(surfaces[id].layer));
     }
     const auto down = [](double value) {
       const auto rounded = static_cast<Scalar>(value);

@@ -40,6 +40,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <type_traits>
 
 namespace o2::gtrk
@@ -92,6 +93,12 @@ struct TrackingSurface {
   Scalar depth = 0.F;
 };
 
+/// For a folded sensor, the two tangent wings begin at +/- halfAngle.
+struct FoldedArc {
+  Scalar halfAngle = 0.F; ///< zero when the sensor has no wings
+  Scalar centre = 0.F;    ///< unrolled x at angle zero [cm]
+};
+
 /// The plane touching the curved sensor \a cylinder at its local angle
 /// \a angle, at radius + depth: normal
 /// radial, axis1 along the cylinder's axis, axis0 = axis1 x normal along
@@ -99,13 +106,12 @@ struct TrackingSurface {
 /// loc0 = radius * angle, loc1 = 0 at the axis point: a point of the sensor near there has its unrolled
 /// coordinates as its plane coordinates, and a measurement keeps its own. The
 /// bounds are the sensor's unrolled ones.
-GPUhdi() GPUAlwaysInline() TrackingSurface tangentPlane(const TrackingSurface& cylinder, Scalar angle)
+GPUhdi() GPUAlwaysInline() TrackingSurface tangentPlane(const TrackingSurface& cylinder, Scalar angle, Scalar arc)
 {
   Scalar sinAngle = 0.F;
   Scalar cosAngle = 0.F;
   sincosOf(angle, sinAngle, cosAngle);
   TrackingSurface plane = cylinder;
-  const Scalar arc = cylinder.radius * angle;
   for (std::int32_t i = 0; i < 3; ++i) {
     const Scalar radial = cosAngle * cylinder.axis0[i] + sinAngle * cylinder.axis1[i];
     const Scalar along = -sinAngle * cylinder.axis0[i] + cosAngle * cylinder.axis1[i];
@@ -118,6 +124,11 @@ GPUhdi() GPUAlwaysInline() TrackingSurface tangentPlane(const TrackingSurface& c
   plane.depth = 0.F;
   plane.surfacePhi = angle;
   return plane;
+}
+
+GPUhdi() GPUAlwaysInline() TrackingSurface tangentPlane(const TrackingSurface& cylinder, Scalar angle)
+{
+  return tangentPlane(cylinder, angle, cylinder.radius * angle);
 }
 
 /// global = origin + loc0 * axis0 + loc1 * axis1, in the precision T of \a g
@@ -268,7 +279,17 @@ class TrackingGeometry
   {
     if constexpr (Detector<Det>::hasCurvedSensors) {
       const TrackingSurface& s = mSurfaces[measurement.surface];
-      return s.radius > 0.F ? tangentPlane(s, measurement.loc0 / s.radius) : s;
+      if (s.radius <= 0.F) {
+        return s;
+      }
+      if constexpr (Detector<Det>::hasFoldedSensors) {
+        const auto fold = foldedArc(s.layer);
+        if (fold.halfAngle > 0.F) {
+          const Scalar angle = angleOnArc((measurement.loc0 - fold.centre) / s.radius, fold);
+          return tangentPlane(s, angle, fold.centre + s.radius * angle);
+        }
+      }
+      return tangentPlane(s, measurement.loc0 / s.radius);
     } else {
       return mSurfaces[measurement.surface];
     }
@@ -280,7 +301,7 @@ class TrackingGeometry
   {
     if constexpr (Detector<Det>::hasCurvedSensors) {
       const TrackingSurface& s = mSurfaces[id];
-      return s.radius > 0.F ? tangentPlane(s, angleOn(s, g)) : s;
+      return s.radius > 0.F ? planeOn(s, angleOn(s, g)) : s;
     } else {
       return mSurfaces[id];
     }
@@ -291,13 +312,28 @@ class TrackingGeometry
   {
     if constexpr (Detector<Det>::hasCurvedSensors) {
       const TrackingSurface& s = mSurfaces[id];
-      return s.radius > 0.F ? tangentPlane(s, angle) : s;
+      return s.radius > 0.F ? planeOn(s, angle) : s;
     } else {
       return mSurfaces[id];
     }
   }
 
-  [[nodiscard]] const std::array<TrackingSurface, Det::nSensors>& surfaces() const { return mSurfaces; }
+  [[nodiscard]] std::span<const TrackingSurface> surfaces() const { return {mSurfaces.data(), sensorCount()}; }
+  [[nodiscard]] SensorID sensorCount() const
+  {
+    if constexpr (Detector<Det>::sensorCapacity != Det::nSensors) {
+      return mSensorCount;
+    }
+    return static_cast<SensorID>(Det::nSensors);
+  }
+
+  [[nodiscard]] GPUhdi() GPUAlwaysInline() FoldedArc foldedArc([[maybe_unused]] LayerID layer) const
+  {
+    if constexpr (Detector<Det>::hasFoldedSensors) {
+      return mFoldedArcs[layer];
+    }
+    return {};
+  }
 
   /// The material of the layers' bands and the links' gaps (LinkMaterial.h),
   /// filled from the LUT once per run and beam line (`fillLinkMaterial`):
@@ -306,16 +342,44 @@ class TrackingGeometry
   [[nodiscard]] LinkMaterial<Det>& material() { return mMaterial; }
 
  private:
+  [[nodiscard]] static GPUhdi() GPUAlwaysInline() Scalar angleOnArc(Scalar angle, FoldedArc fold)
+  {
+    return o2::gpu::CAMath::Max(-fold.halfAngle, o2::gpu::CAMath::Min(angle, fold.halfAngle));
+  }
+
+  [[nodiscard]] GPUhdi() GPUAlwaysInline() TrackingSurface planeOn(const TrackingSurface& surface, Scalar angle) const
+  {
+    if constexpr (Detector<Det>::hasFoldedSensors) {
+      const auto fold = foldedArc(surface.layer);
+      if (fold.halfAngle > 0.F) {
+        angle = angleOnArc(angle, fold);
+        return tangentPlane(surface, angle, fold.centre + surface.radius * angle);
+      }
+    }
+    return tangentPlane(surface, angle);
+  }
+
   void build(const Geometry<Det>& geo);
 
-  std::array<TrackingSurface, Det::nSensors> mSurfaces{};
+  std::array<TrackingSurface, Detector<Det>::sensorCapacity> mSurfaces{};
+  std::array<FoldedArc, Detector<Det>::hasFoldedSensors ? Detector<Det>::nLayers : 0> mFoldedArcs{};
+  SensorID mSensorCount = 0;
   LinkMaterial<Det> mMaterial{};
 };
 
 template <DetectorLayout Det>
 void TrackingGeometry<Det>::build(const Geometry<Det>& geo)
 {
-  for (SensorID id = 0; id < static_cast<SensorID>(Det::nSensors); ++id) {
+  if constexpr (Detector<Det>::hasFoldedSensors) {
+    for (std::uint32_t layer = 0; layer < mFoldedArcs.size(); ++layer) {
+      const auto& spec = geo.layerSpec(static_cast<LayerID>(layer));
+      if (spec.folded()) {
+        mFoldedArcs[layer] = {static_cast<Scalar>(spec.arcHalfAngle), static_cast<Scalar>(spec.arcCentre)};
+      }
+    }
+  }
+  mSensorCount = static_cast<SensorID>(geo.sensors().size());
+  for (SensorID id = 0; id < mSensorCount; ++id) {
     const Sensor& src = geo.sensor(id);
     const SensorSpec& spec = geo.specOf(id);
     TrackingSurface& dst = mSurfaces[id];

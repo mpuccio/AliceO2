@@ -24,6 +24,7 @@
 #include "GenericTracking/Workflow/MeasurementProducer.h"
 #include "GenericTracking/Workflow/MeasurementProducerSpec.h"
 #include "GenericTracking/WorkflowTRK/ConditionsTRK.h"
+#include "GenericTracking/WorkflowTRK/TRK.h"
 
 #include "TrkClusterConverter.h"
 
@@ -119,11 +120,15 @@ std::vector<Sensor> placeChips<detectors::TRKFT3TOF>()
 template <>
 std::array<SensorSpec, Detector<detectors::TRKFT3TOF>::nLayers> placeSpecs<detectors::TRKFT3TOF>()
 {
-  // TRKFT3's layers as compiled (held to O2's constants in TRK.cxx); the TOF
+  // TRKFT3's placed layers; the TOF
   // layers' chip from O2's IOTOF parameters: its active matrix, rows along x
   // (`placeChips`), and its sensor's thickness.
   using Layout = detectors::TRKFT3TOF;
   auto specs = Geometry<Layout>::layoutSpecs();
+  const auto trkSpecs = placeSpecs<detectors::TRKFT3>();
+  for (std::uint32_t layer = 0; layer < trkSpecs.size(); ++layer) {
+    specs[detectors::trkft3tof::fromTRKFT3(static_cast<LayerID>(layer))] = trkSpecs[layer];
+  }
   const auto& chip = tofChip();
   const double thickness = o2::iotof::IOTOFBaseParam::Instance().sensorThickness;
   if (!(thickness > 0.)) {
@@ -169,7 +174,7 @@ TOFPixelFrame TOFPixelFrame::build(const o2::iotof::GeometryTGeo& geometry)
   return frame;
 }
 
-std::vector<Cluster> tofClusters(std::span<const o2::iotof::Cluster> clusters, const TOFPixelFrame& frame, std::uint32_t tfFirstOrbit, std::int32_t orbitsPerTimeframe, std::vector<std::uint32_t>& kept, TOFSkipped& skipped)
+std::vector<Cluster> tofClusters(std::span<const o2::iotof::Cluster> clusters, const TOFPixelFrame& frame, std::uint32_t tfFirstOrbit, std::int32_t orbitsPerTimeframe, std::vector<std::uint32_t>& kept, TOFSkipped& skipped, std::uint32_t firstSensor)
 {
   constexpr double kBunchNS = o2::constants::lhc::LHCBunchSpacingNS;
   const auto firstBC = static_cast<std::int64_t>(tfFirstOrbit) * o2::constants::lhc::LHCMaxBunches;
@@ -229,7 +234,7 @@ std::vector<Cluster> tofClusters(std::span<const o2::iotof::Cluster> clusters, c
       start = 0;
     }
     result.push_back({
-      .chipID = static_cast<SensorID>(detectors::TRKFT3TOF::kFirstTOFSensor + static_cast<std::int32_t>(chip)),
+      .chipID = firstSensor + chip,
       .xLocal = static_cast<float>(x / pixels),
       .yLocal = static_cast<float>(z / pixels),
       .sigmaXLocal = frame.sigmaX,

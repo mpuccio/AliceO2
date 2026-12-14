@@ -39,7 +39,7 @@ class IrisBoundedVacuum final : public TGeoCompositeShape
   mutable std::once_flag mBuildOnce;         //!
   mutable std::unique_ptr<const Tree> mTree; //!
 
-  ClassDefOverride(IrisBoundedVacuum, 1);
+  ClassDefOverride(IrisBoundedVacuum, 1)
 };
 
 #endif

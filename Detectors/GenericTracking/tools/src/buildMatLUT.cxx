@@ -22,6 +22,7 @@
 #include "GenericTracking/Detectors/TRKFT3TOF.h"
 #include "GenericTracking/Alice/Placement.h"
 #include "GenericTracking/Workflow/GeometryProvider.h"
+#include "GenericTracking/WorkflowTRK/TRK.h"
 #include "GenericTracking/Tools/Material.h"
 
 #include "DetectorsBase/GeometryManager.h"
@@ -332,7 +333,7 @@ std::vector<LUTLayer> trkBands(std::int32_t threads, float& rMaxCM, float& zMaxC
   // TRKFT3TOF's sensors are TRKFT3's, then the TOF's.
   const std::size_t trkSensors = [&] {
     if constexpr (std::same_as<Det, o2::gtrk::detectors::TRKFT3TOF>) {
-      return static_cast<std::size_t>(Det::kFirstTOFSensor);
+      return static_cast<std::size_t>(o2::gtrk::alice::trkFT3SensorCount());
     } else {
       return sensors.size();
     }
@@ -469,22 +470,24 @@ std::int32_t run(std::int32_t argc, char** argv)
   std::string output;
   std::string geometryFile;
   std::string detector;
+  std::string trkGeometry;
   std::int32_t trials = 10;
   std::int32_t threads = -1;
   float maxRelativeDifference = 0.05F;
 
   bpo::options_description opts("Build the GTRK material-budget LUT");
-  opts.add_options()                                                                        //
-    ("help,h", "print this help")                                                           //
-    ("output,o", bpo::value(&output)->default_value("gtrk_matlut.root"), "output LUT file") //
-    ("trials,n", bpo::value(&trials)->default_value(10), "lines per cell axis")             //
-    ("detector,d", bpo::value(&detector)->required(),                                       //
-     "ITS, ITS3, MFT, TRKFT3 or TRKFT3TOF: the detector's region, from --geometry")         //
-    ("geometry,g", bpo::value(&geometryFile)->required(),                                   //
-     "an o2sim geometry file (o2sim_geometry-aligned.root)")                                //
-    ("threads,j", bpo::value(&threads)->default_value(-1),                                  //
-     "fill threads; negative uses NTHREADS_MATBUD")                                         //
-    ("max-relative-difference", bpo::value(&maxRelativeDifference)->default_value(0.05F),   //
+  opts.add_options()                                                                                         //
+    ("trk-geometry", bpo::value(&trkGeometry)->default_value("legacy"), o2::gtrk::alice::kTRKGeometryOption) //
+    ("help,h", "print this help")                                                                            //
+    ("output,o", bpo::value(&output)->default_value("gtrk_matlut.root"), "output LUT file")                  //
+    ("trials,n", bpo::value(&trials)->default_value(10), "lines per cell axis")                              //
+    ("detector,d", bpo::value(&detector)->required(),                                                        //
+     "ITS, ITS3, MFT, TRKFT3 or TRKFT3TOF: the detector's region, from --geometry")                          //
+    ("geometry,g", bpo::value(&geometryFile)->required(),                                                    //
+     "an o2sim geometry file (o2sim_geometry-aligned.root)")                                                 //
+    ("threads,j", bpo::value(&threads)->default_value(-1),                                                   //
+     "fill threads; negative uses NTHREADS_MATBUD")                                                          //
+    ("max-relative-difference", bpo::value(&maxRelativeDifference)->default_value(0.05F),                    //
      "maximum relative difference when merging adjacent phi slices");
 
   bpo::variables_map vm;
@@ -493,6 +496,7 @@ std::int32_t run(std::int32_t argc, char** argv)
   }
   threads = o2::gtrk::tools::fillThreads(threads);
 
+  o2::gtrk::alice::setTRKGeometry(trkGeometry);
   o2::base::GeometryManager::loadGeometry(geometryFile);
   // The detector's LUT layers, and the radius of the radial check through them.
   using namespace o2::gtrk::detectors;

@@ -13,6 +13,8 @@
 /// \brief ALICE 3's TRK and FT3 clusters from O2's readers or upstream, with the study's sink (StudyWorkflow.h);
 ///        with `--detector trktof` the TRKFT3TOF layout, the IOTOF's clusters too.
 
+#include "GenericTracking/WorkflowTRK/TRK.h"
+
 #include "StudyWorkflow.h"
 
 #include "CommonUtils/ConfigurableParam.h"
@@ -29,6 +31,7 @@ void customize(std::vector<o2::framework::CallbacksPolicy>& policies) { o2::raw:
 void customize(std::vector<o2::framework::ConfigParamSpec>& workflowOptions)
 {
   o2::gtrk::study::addStudyOptions(workflowOptions);
+  workflowOptions.push_back(ConfigParamSpec{"trk-geometry", VariantType::String, "legacy", {o2::gtrk::alice::kTRKGeometryOption}});
   workflowOptions.push_back(ConfigParamSpec{"detector", VariantType::String, "trk", {"trk or trktof: the TRKFT3 layout, or TRKFT3TOF with the IOTOF's clusters tracked as the TRK's"}});
 }
 
@@ -46,6 +49,7 @@ WorkflowSpec defineDataProcessing(const ConfigContext& context)
 {
   o2::conf::ConfigurableParam::updateFromString(context.options().get<std::string>("configKeyValues"));
 
+  o2::gtrk::alice::setTRKGeometry(context.options().get<std::string>("trk-geometry"));
   const bool useMC = !context.options().get<bool>("disable-mc");
   const auto detector = context.options().get<std::string>("detector");
   if (detector != "trk" && detector != "trktof") {

@@ -206,7 +206,14 @@ std::vector<ChipStack> alongNormals(const char* who, std::span<const Sensor> sen
     const auto& spec = specs[sensor.layer];
     const Vec3D centre = siliconCentreOf(sensor, spec);
     double normal[3];
-    if (spec.curved()) {
+    if (spec.folded()) {
+      const double angle = spec.normalAngle(0.);
+      const double u = std::cos(angle);
+      const double v = std::sin(angle);
+      normal[0] = u * sensor.rot[0] + v * sensor.rot[1];
+      normal[1] = u * sensor.rot[3] + v * sensor.rot[4];
+      normal[2] = 0.;
+    } else if (spec.curved()) {
       const double dx = centre[0] - sensor.trans[0];
       const double dy = centre[1] - sensor.trans[1];
       const double norm = std::hypot(dx, dy);

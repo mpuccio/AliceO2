@@ -280,6 +280,11 @@ struct TRKFT3 {
   }};
   // clang-format on
   static constexpr std::int32_t nSensors = countSensors(barrelLayers, discLayers);
+  // Split CAD petals can hold two additional sensors per VD layer.
+  static constexpr bool hasFoldedSensors = true;
+  // The loaded VD and FT3 geometries supply their actual chip counts.
+  [[nodiscard]] static constexpr bool variableSensorCount(LayerID layer) { return layer < trkft3::kVDRadius.size() || layer >= barrelLayers.size(); }
+  static constexpr std::int32_t sensorCapacity = nSensors + 2 * static_cast<std::int32_t>(trkft3::kVDRadius.size());
   /// The first disc sensor's ID: FT3's chip ID 0, after every barrel chip.
   static constexpr std::int32_t kFirstDiscSensor = countSensors(barrelLayers, std::array<PlacedLayerSpec, 0>{});
 };

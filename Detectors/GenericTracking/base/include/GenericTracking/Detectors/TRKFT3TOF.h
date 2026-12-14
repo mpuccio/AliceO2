@@ -283,6 +283,13 @@ struct TRKFT3TOF {
   static constexpr std::int32_t kFirstDiscSensor = TRKFT3::kFirstDiscSensor;
   /// The first TOF sensor's ID: O2's IOTOF chip 0, after every TRKFT3 chip.
   static constexpr std::int32_t kFirstTOFSensor = TRKFT3::nSensors;
+  static constexpr bool hasFoldedSensors = true;
+  [[nodiscard]] static constexpr bool variableSensorCount(LayerID layer)
+  {
+    const auto trkLayer = trkft3tof::toTRKFT3(layer);
+    return trkLayer != kInvalidLayerID && TRKFT3::variableSensorCount(trkLayer);
+  }
+  static constexpr std::int32_t sensorCapacity = nSensors + (TRKFT3::sensorCapacity - TRKFT3::nSensors);
 };
 
 } // namespace o2::gtrk::detectors

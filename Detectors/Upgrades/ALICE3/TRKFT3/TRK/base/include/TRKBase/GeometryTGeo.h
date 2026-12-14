@@ -62,6 +62,20 @@ class GeometryTGeo : public o2::detectors::DetMatrixCache
 
   int getNumberOfChips() const { return mSize; }
 
+  /// CAD coordinates use an arc centred on local +x, with tangent wings.
+  struct CADVDSensorDimensions {
+    double radius;
+    double thickness;
+    double halfAngle;
+    double length;
+    double leftWing;
+    double rightWing;
+
+    double width() const { return leftWing + 2. * radius * halfAngle + rightWing; }
+  };
+  bool hasCADVDSensors() const;
+  CADVDSensorDimensions getCADVDSensorDimensions(int layer) const;
+
   /// Determines the number of active parts in the Geometry
   int extractNumberOfLayersMLOT();
   int extractNumberOfLayersVD() const;

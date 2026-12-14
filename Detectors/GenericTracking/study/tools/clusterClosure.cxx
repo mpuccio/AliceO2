@@ -128,6 +128,7 @@ constexpr double kFloatTolerance = 1e-4;  // [cm]
 [[nodiscard]] double boxCentreNS(const Cluster& cluster) { return 1e-3 * (static_cast<double>(cluster.timePS) + (0.5 * static_cast<double>(cluster.widthPS))); }
 
 struct Options {
+  std::string trkGeometry;
   std::string detector;
   std::string clusters;
   std::string dictionary;
@@ -491,7 +492,7 @@ std::int32_t runTRK(const Options& options)
   using Segmentation = o2::trk::SegmentationChip;
   constexpr std::int32_t kLayers = Detector<Det>::nLayers;
   constexpr std::int32_t kBarrelLayers = Detector<Det>::nBarrelLayers;
-  constexpr auto kFirstDisc = static_cast<std::uint32_t>(Det::kFirstDiscSensor);
+  const auto firstDisc = alice::trkSensorCount();
   auto& o2Geometry = *o2::trk::GeometryTGeo::Instance();
   o2Geometry.fillMatrixCache(o2::math_utils::bit2Mask(o2::math_utils::TransformType::L2G));
   auto& ft3Geometry = *o2::ft3::GeometryTGeo::Instance();
@@ -547,7 +548,7 @@ std::int32_t runTRK(const Options& options)
     const auto& [compact, patterns, rofs, labels] = stream;
     const auto local = [&]() {
       if constexpr (kDisc) {
-        return alice::ft3LocalClusters(compact, patterns, *ft3Dictionary);
+        return alice::ft3LocalClusters(compact, patterns, *ft3Dictionary, firstDisc);
       } else {
         return alice::trkLocalClusters(compact, patterns, *trkDictionary);
       }
@@ -565,7 +566,7 @@ std::int32_t runTRK(const Options& options)
       const auto* pattern = patterns.data() + offset;
       const std::size_t bytes = 2U + ((static_cast<std::size_t>(pattern[0]) * pattern[1] + 7U) / 8U);
       offset += bytes;
-      const auto chip = static_cast<std::int32_t>(kDisc ? cluster.chipID - kFirstDisc : cluster.chipID); // O2's
+      const auto chip = static_cast<std::int32_t>(kDisc ? cluster.chipID - firstDisc : cluster.chipID); // O2's
       const auto& l2g = kDisc ? ft3Geometry.getMatrixL2G(chip) : o2Geometry.getMatrixL2G(chip);
 
       // O2's position: its dictionary entry's at the layer's depth, curved on
@@ -854,6 +855,7 @@ std::int32_t run(std::int32_t argc, char** argv)
   bpo::options_description description("Convert one timeframe of O2's ITS, ITS3, MFT or TRKFT3 clusters and hold the result to O2");
   description.add_options()                                                                                                                                   //
     ("help,h", "this message")                                                                                                                                //
+    ("trk-geometry", bpo::value(&options.trkGeometry)->default_value("legacy"), o2::gtrk::alice::kTRKGeometryOption)                                          //
     ("detector,d", bpo::value(&options.detector)->default_value("ITS"), "ITS, ITS3, MFT or TRKFT3")                                                           //
     ("clusters,c", bpo::value(&options.clusters)->default_value(""), "cluster file; o2clus_its.root, mftclusters.root or o2clus_trk.root if empty")           //
     ("dictionary", bpo::value(&options.dictionary)->default_value(""), "ITS, ITS3, MFT: topology dictionary (a CCDB snapshot)")                               //
@@ -869,6 +871,7 @@ std::int32_t run(std::int32_t argc, char** argv)
   }
 
   o2::conf::ConfigurableParam::updateFromFile(options.config, "HBFUtils");
+  o2::gtrk::alice::setTRKGeometry(options.trkGeometry);
   o2::base::GeometryManager::loadGeometry(options.geometry);
   if (options.detector == "TRKFT3") {
     if (options.clusters.empty()) {

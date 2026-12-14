@@ -51,8 +51,9 @@ namespace o2::gtrk
 /// Outline of a sensor in its own plane -- or, for a curved sensor, in the
 /// plane its surface unrolls into.
 enum class ShapeType : std::uint8_t {
-  kRectangle, ///< halfX applies along the whole length
-  kCylinder   ///< a rectangle rolled onto a cylinder; see SensorSpec::radius
+  kRectangle,     ///< halfX applies along the whole length
+  kCylinder,      ///< a rectangle rolled onto a cylinder; see SensorSpec::radius
+  kFoldedCylinder ///< a cylindrical arc joined to tangent planar wings
 };
 
 /// The sensor's local frame is right-handed with
@@ -74,7 +75,17 @@ struct SensorSpec {
   /// the local z; the silicon runs from here outwards over 2 halfThickness.
   double radius = 0.;
 
-  [[nodiscard]] constexpr bool curved() const { return shape == ShapeType::kCylinder; }
+  double arcHalfAngle = 0.; ///< folded cylinder only: the arc ends at +/- this angle
+  double arcCentre = 0.;    ///< folded cylinder only: unrolled x at angle zero [cm]
+
+  [[nodiscard]] constexpr bool curved() const { return shape != ShapeType::kRectangle; }
+  [[nodiscard]] constexpr bool folded() const { return shape == ShapeType::kFoldedCylinder; }
+
+  /// The direction of the surface normal in the transverse plane.
+  [[nodiscard]] double normalAngle(double x) const
+  {
+    return folded() ? std::clamp((x - arcCentre) / radius, -arcHalfAngle, arcHalfAngle) : x / radius;
+  }
 
   /// A point of the sensor in its own frame, from its unrolled coordinates:
   /// \a x across, \a y along, \a z off the surface. A flat sensor's frame is
@@ -88,9 +99,14 @@ struct SensorSpec {
       frame[2] = z;
       return;
     }
-    const double angle = x / radius;
+    const double angle = normalAngle(x);
     frame[0] = (radius + z) * std::cos(angle);
     frame[1] = (radius + z) * std::sin(angle);
+    if (folded()) {
+      const double tangent = x - std::clamp(x, arcCentre - radius * arcHalfAngle, arcCentre + radius * arcHalfAngle);
+      frame[0] -= tangent * std::sin(angle);
+      frame[1] += tangent * std::cos(angle);
+    }
     frame[2] = y;
   }
 
@@ -180,6 +196,26 @@ struct Detector {
   static_assert(nLayers <= 64, "the layer masks carry a bit per layer");
   static constexpr bool hasBarrel = nBarrelLayers > 0;
   static constexpr bool hasDiscs = nDiscLayers > 0;
+  static constexpr auto sensorCapacity = [] {
+    if constexpr (requires { Layout::sensorCapacity; }) {
+      return Layout::sensorCapacity;
+    }
+    return Layout::nSensors;
+  }();
+  static constexpr bool hasFoldedSensors = [] {
+    if constexpr (requires { Layout::hasFoldedSensors; }) {
+      return Layout::hasFoldedSensors;
+    }
+    return false;
+  }();
+
+  [[nodiscard]] static constexpr bool variableSensorCount(LayerID layer)
+  {
+    if constexpr (requires { Layout::variableSensorCount(layer); }) {
+      return Layout::variableSensorCount(layer);
+    }
+    return false;
+  }
   /// Whether any layer's sensors are curved (SensorSpec::curved).
   static constexpr bool hasCurvedSensors = [] {
     const auto curved = [](const auto& layer) { return layer.sensor.curved(); };

@@ -43,11 +43,7 @@ TGeoVolume* getPetalParent()
   return gGeoManager->GetVolume(GeometryTGeo::getTRKVolPattern());
 }
 
-struct CADReadoutDimensions {
-  double radius, thickness, halfAngle, length, leftWing, rightWing;
-};
-
-CADReadoutDimensions getCADReadoutDimensions(const TGeoShape* shape, const TString& path)
+GeometryTGeo::CADVDSensorDimensions getCADReadoutDimensions(const TGeoShape* shape, const TString& path)
 {
   const auto* arc = dynamic_cast<const TGeoTubeSeg*>(shape);
   const TGeoUnion* outer = nullptr;
@@ -107,6 +103,20 @@ CADReadoutDimensions getCADReadoutDimensions(const TGeoShape* shape, const TStri
   return {radius, thickness, halfAngle, 2. * arc->GetDz(), wingLength(*inner, -1, "left"), wingLength(*outer, 1, "right")};
 }
 } // namespace
+
+bool GeometryTGeo::hasCADVDSensors() const
+{
+  return getCADVacuumNode() != nullptr;
+}
+
+GeometryTGeo::CADVDSensorDimensions GeometryTGeo::getCADVDSensorDimensions(int layer) const
+{
+  const auto path = getMatrixPath(getChipIndex(0, 0, -1, layer, 0, 0, 0, 0));
+  gGeoManager->PushPath();
+  const auto* shape = gGeoManager->cd(path) ? gGeoManager->GetCurrentVolume()->GetShape() : nullptr;
+  gGeoManager->PopPath();
+  return getCADReadoutDimensions(shape, path);
+}
 
 std::unique_ptr<o2::trk::GeometryTGeo> GeometryTGeo::sInstance;
 
@@ -235,7 +245,7 @@ void GeometryTGeo::Build(int loadTrans)
     mNumberOfChipsPerLayerVD.assign(mNumberOfLayersVD, mNumberOfPetalsVD * halves);
     gGeoManager->PushPath();
     for (int layer = 0; layer < mNumberOfLayersVD; ++layer) {
-      CADReadoutDimensions first{};
+      CADVDSensorDimensions first{};
       for (int petal = 0; petal < mNumberOfPetalsVD; ++petal) {
         for (int half = 0; half < halves; ++half) {
           const auto path = getMatrixPath(getChipIndex(0, petal, -1, layer, 0, 0, 0, half));
